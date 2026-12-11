@@ -1,9 +1,18 @@
 from contextlib import closing
 
 from dotenv import load_dotenv
-from flask import Flask
+from flask import Flask, request
+from werkzeug.exceptions import HTTPException, InternalServerError
 
 from .db import REPO_ROOT, close_db, connect, default_db_path, init_db
+from .posts import posts as posts_blueprint
+
+
+_API_ERROR_MESSAGES = {
+    404: "요청한 API를 찾을 수 없습니다",
+    405: "허용되지 않은 요청 방식입니다",
+    500: "서버 오류가 발생했습니다",
+}
 
 
 def create_app(config: dict | None = None) -> Flask:
@@ -24,4 +33,25 @@ def create_app(config: dict | None = None) -> Flask:
             init_db(db_path, conn)
 
     app.teardown_appcontext(close_db)
+    app.register_blueprint(posts_blueprint)
+
+    @app.errorhandler(HTTPException)
+    def handle_http_error(error: HTTPException):
+        message = _API_ERROR_MESSAGES.get(error.code)
+        if message is None or not request.path.startswith("/api/"):
+            return error
+
+        response = error.get_response()
+        response.set_data(app.json.dumps({"error": message}))
+        response.mimetype = "application/json"
+        return response
+
+    @app.errorhandler(Exception)
+    def handle_unexpected_error(error: Exception):
+        if not request.path.startswith("/api/"):
+            raise error
+
+        app.logger.exception("Unexpected API error")
+        return handle_http_error(InternalServerError())
+
     return app
