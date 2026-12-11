@@ -4,6 +4,8 @@ const postTitle = document.getElementById("post-title");
 const commentList = document.getElementById("comment-list");
 const commentForm = document.getElementById("comment-form");
 const commentError = document.getElementById("comment-error");
+const summaryButton = document.getElementById("summary-btn");
+const summaryResult = document.getElementById("summary-result");
 
 function renderComments(comments) {
   commentList.textContent = "";
@@ -64,5 +66,18 @@ async function loadPost() {
     }
   });
 }
+
+summaryButton.addEventListener("click", async () => {
+  summaryButton.disabled = true;
+  summaryResult.textContent = "요약 중…";
+  try {
+    const data = await fetchJSON(`${postUrl}/summary`, { method: "POST" });
+    summaryResult.textContent = data.summary;
+  } catch (error) {
+    summaryResult.textContent = error.message;
+  } finally {
+    summaryButton.disabled = false;
+  }
+});
 
 loadPost();

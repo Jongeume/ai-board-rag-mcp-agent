@@ -1,7 +1,9 @@
 from flask import Blueprint, abort, make_response, request
 
 from app.db import get_db
+from app.llm import LLMError
 from app.repo import add_comment, create_post, get_post, list_posts, normalize_tags, now_iso
+from app.summary import summarize_post
 
 
 posts = Blueprint("posts", __name__, url_prefix="/api/posts")
@@ -74,3 +76,15 @@ def create_comment(post_id: int):
     created_at = now_iso()
     comment_id = add_comment(conn, post_id, author, body, created_at=created_at)
     return {"id": comment_id, "author": author, "body": body, "created_at": created_at}, 201
+
+
+@posts.post("/<int:post_id>/summary")
+def summary(post_id: int):
+    post = get_post(get_db(), post_id)
+    if post is None:
+        return {"error": "게시글을 찾을 수 없습니다"}, 404
+
+    try:
+        return {"summary": summarize_post(post)}
+    except LLMError as error:
+        return {"error": str(error)}, 503
