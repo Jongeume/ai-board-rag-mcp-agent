@@ -43,6 +43,25 @@ def create_post(
     return post_id
 
 
+def add_comment(
+    conn: sqlite3.Connection,
+    post_id: int,
+    author: str,
+    body: str,
+    created_at: str | None = None,
+    commit: bool = True,
+) -> int:
+    if created_at is None:
+        created_at = now_iso()
+
+    with conn if commit else nullcontext():
+        comment_id = conn.execute(
+            "INSERT INTO comments (post_id, author, body, created_at) VALUES (?, ?, ?, ?)",
+            (post_id, author, body, created_at),
+        ).lastrowid
+    return comment_id
+
+
 def _get_tags(conn: sqlite3.Connection, post_id: int) -> list[str]:
     rows = conn.execute(
         """

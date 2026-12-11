@@ -1,7 +1,7 @@
 from flask import Blueprint, abort, make_response, request
 
 from app.db import get_db
-from app.repo import create_post, get_post, list_posts, normalize_tags
+from app.repo import add_comment, create_post, get_post, list_posts, normalize_tags, now_iso
 
 
 posts = Blueprint("posts", __name__, url_prefix="/api/posts")
@@ -57,3 +57,20 @@ def create():
     conn = get_db()
     post_id = create_post(conn, title, body, author, normalize_tags(raw_tags))
     return get_post(conn, post_id), 201
+
+
+@posts.post("/<int:post_id>/comments")
+def create_comment(post_id: int):
+    conn = get_db()
+    if get_post(conn, post_id) is None:
+        return {"error": "게시글을 찾을 수 없습니다"}, 404
+
+    data = read_json_object()
+    body = require_text(data.get("body"))
+    if body is None:
+        return {"error": "댓글 내용은 필수입니다"}, 400
+
+    author = read_author(data.get("author"))
+    created_at = now_iso()
+    comment_id = add_comment(conn, post_id, author, body, created_at=created_at)
+    return {"id": comment_id, "author": author, "body": body, "created_at": created_at}, 201
