@@ -8,7 +8,7 @@ from dotenv import load_dotenv
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.db import default_db_path
+from app.db import default_db_path, resolve_repo_path
 from app.rag.export import export_chunks
 
 
@@ -29,7 +29,9 @@ def main() -> int:
         return 2
 
     try:
-        n_posts, n_chunks = export_chunks(args.db, args.out, args.size, args.overlap)
+        n_posts, n_chunks = export_chunks(
+            resolve_repo_path(args.db), resolve_repo_path(args.out), args.size, args.overlap
+        )
     except (OSError, sqlite3.Error, ValueError) as error:
         print(error)
         return 1

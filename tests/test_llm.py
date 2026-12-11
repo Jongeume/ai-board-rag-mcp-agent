@@ -99,7 +99,7 @@ def test_sdk_error_becomes_llm_error(monkeypatch):
 
 def test_smoke_script_without_key(tmp_path):
     env = dict(os.environ, GEMINI_API_KEY="", GEMINI_MODEL="smoke-model")
-    r = subprocess.run([sys.executable, "scripts/llm_smoke.py"], cwd=REPO_ROOT, env=env,
+    r = subprocess.run([sys.executable, str(REPO_ROOT / "scripts" / "llm_smoke.py")], cwd=REPO_ROOT, env=env,
                        capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 1
     assert "모델: smoke-model" in r.stdout and "GEMINI_API_KEY가 설정되지 않았습니다" in r.stdout

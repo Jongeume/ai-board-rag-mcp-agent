@@ -1,4 +1,6 @@
-import pathlib, re
+import re
+
+from app.db import REPO_ROOT
 
 def test_pages_have_fixed_ids(client):
     cases = {"/": ["post-list", "new-post-link"],
@@ -11,18 +13,19 @@ def test_pages_have_fixed_ids(client):
             assert f'id="{i}"' in html, (url, i)
 
 def js_files():
-    files = sorted(pathlib.Path("static/js").glob("*.js"))
+    files = sorted((REPO_ROOT / "static" / "js").glob("*.js"))
     assert {f.name for f in files} >= {"api.js", "list.js", "post.js", "new.js"}
     return files
 
-def test_scripts_never_inject_html():
+def test_scripts_never_inject_html(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     for js in js_files():
         src = js.read_text(encoding="utf-8")
         for bad in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
             assert bad not in src, (js, bad)
 
 def test_html_has_no_inline_script():
-    pages = sorted(pathlib.Path("static").glob("*.html"))
+    pages = sorted((REPO_ROOT / "static").glob("*.html"))
     assert {p.name for p in pages} >= {"index.html", "post.html", "new.html"}
     for html in pages:
         for tag in re.findall(r"<script[^>]*>", html.read_text(encoding="utf-8")):
@@ -31,3 +34,15 @@ def test_html_has_no_inline_script():
 def test_empty_state_texts_exist():
     js = "".join(p.read_text(encoding="utf-8") for p in js_files())
     assert "아직 게시글이 없습니다" in js and "댓글이 없습니다" in js
+
+
+def test_fetch_error_messages():
+    source = (REPO_ROOT / "static" / "js" / "api.js").read_text(encoding="utf-8")
+    assert "서버에 연결할 수 없습니다" in source
+    assert "서버 응답을 읽을 수 없습니다 (HTTP ${response.status})" in source
+
+
+def test_run_disables_debug():
+    source = (REPO_ROOT / "run.py").read_text(encoding="utf-8")
+    assert "debug=True" not in source
+    assert "debug=False" in source

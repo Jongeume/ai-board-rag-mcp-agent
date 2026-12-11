@@ -9,13 +9,17 @@ from flask import current_app, g
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
+def resolve_repo_path(value: str) -> str:
+    if Path(value).is_absolute():
+        return value
+    return str(REPO_ROOT / value)
+
+
 def default_db_path() -> str:
     value = os.environ.get("DATABASE_PATH", "")
     if not value.strip():
         return str(REPO_ROOT / "instance" / "board.db")
-    if Path(value).is_absolute():
-        return value
-    return str(REPO_ROOT / value)
+    return resolve_repo_path(value)
 
 
 def connect(db_path: str) -> sqlite3.Connection:

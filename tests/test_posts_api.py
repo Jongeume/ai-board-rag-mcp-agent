@@ -38,11 +38,22 @@ def test_missing_post_is_json_404(client):
 
 
 def test_api_http_errors_are_json(client):
-    for url in ("/api/nope", "/api/posts/abc"):
+    for url in ("/api/nope", "/api/posts/abc", "/api"):
         r = client.get(url)
         assert r.status_code == 404 and r.get_json() == {"error": "요청한 API를 찾을 수 없습니다"}, url
     r = client.delete("/api/posts")
     assert r.status_code == 405 and r.get_json() == {"error": "허용되지 않은 요청 방식입니다"}
+
+
+def test_api_root_handles_405_and_500_as_json(app, client):
+    @app.get("/api")
+    def boom():
+        raise RuntimeError("x")
+
+    r = client.delete("/api")
+    assert r.status_code == 405 and r.get_json() == {"error": "허용되지 않은 요청 방식입니다"}
+    r = client.get("/api")
+    assert r.status_code == 500 and r.get_json() == {"error": "서버 오류가 발생했습니다"}
 
 
 def test_create_rejects_bad_input_without_saving(client):

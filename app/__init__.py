@@ -15,6 +15,10 @@ _API_ERROR_MESSAGES = {
 }
 
 
+def _is_api_path(path: str) -> bool:
+    return path == "/api" or path.startswith("/api/")
+
+
 def create_app(config: dict | None = None) -> Flask:
     load_dotenv()
     app = Flask(__name__, static_folder=str(REPO_ROOT / "static"), static_url_path="/static")
@@ -50,7 +54,7 @@ def create_app(config: dict | None = None) -> Flask:
     @app.errorhandler(HTTPException)
     def handle_http_error(error: HTTPException):
         message = _API_ERROR_MESSAGES.get(error.code)
-        if message is None or not request.path.startswith("/api/"):
+        if message is None or not _is_api_path(request.path):
             return error
 
         response = error.get_response()
@@ -60,7 +64,7 @@ def create_app(config: dict | None = None) -> Flask:
 
     @app.errorhandler(Exception)
     def handle_unexpected_error(error: Exception):
-        if not request.path.startswith("/api/"):
+        if not _is_api_path(request.path):
             raise error
 
         app.logger.exception("Unexpected API error")

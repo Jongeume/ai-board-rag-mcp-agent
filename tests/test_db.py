@@ -1,4 +1,4 @@
-from app import create_app
+from app import create_app, db as db_mod
 from app.db import REPO_ROOT, connect, default_db_path, init_db
 
 
@@ -51,6 +51,13 @@ def test_default_db_path_rules(monkeypatch, tmp_path):
     absolute = str(tmp_path / "abs.db")
     monkeypatch.setenv("DATABASE_PATH", absolute)
     assert default_db_path() == absolute
+
+
+def test_resolve_repo_path_for_output(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    absolute = str(tmp_path / "rag.jsonl")
+    assert db_mod.resolve_repo_path("data/rag_docs.jsonl") == str(REPO_ROOT / "data" / "rag_docs.jsonl")
+    assert db_mod.resolve_repo_path(absolute) == absolute
 
 
 def test_create_app_creates_missing_folder(tmp_path):

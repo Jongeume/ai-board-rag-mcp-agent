@@ -9,7 +9,7 @@ from dotenv import load_dotenv
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.db import REPO_ROOT, default_db_path
+from app.db import REPO_ROOT, default_db_path, resolve_repo_path
 from app.seed import SeedError, seed_database
 
 
@@ -28,9 +28,10 @@ def main() -> int:
         print(error)
         return 2
 
-    print(f"대상 DB: {args.db}")
+    db_path = resolve_repo_path(args.db)
+    print(f"대상 DB: {db_path}")
     try:
-        count = seed_database(args.db, str(REPO_ROOT / "seed" / "posts.json"), args.today, args.reset)
+        count = seed_database(db_path, str(REPO_ROOT / "seed" / "posts.json"), args.today, args.reset)
     except (SeedError, OSError, sqlite3.Error) as error:
         print(error)
         return 1
