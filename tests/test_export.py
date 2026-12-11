@@ -1,8 +1,11 @@
 import collections
 import json
+import os
+import shutil
 import subprocess
 import sys
 from datetime import date
+from pathlib import Path
 
 import pytest
 
@@ -70,3 +73,54 @@ def test_build_docs_reports_missing_db_from_outside_repo(tmp_path, monkeypatch):
     assert result.stdout.splitlines() == [f"DB 파일이 없습니다: {db}"]
     assert not db.exists()
     assert not out.exists()
+
+
+@pytest.fixture
+def relative_script_paths(tmp_path):
+    assert not tmp_path.is_relative_to(REPO_ROOT)
+    repo_root = REPO_ROOT
+    if tmp_path.drive != repo_root.drive:
+        # Windows relative paths cannot cross drives.
+        repo_root = tmp_path / "repo"
+        for directory in ("app", "scripts", "seed"):
+            shutil.copytree(
+                REPO_ROOT / directory, repo_root / directory,
+                ignore=shutil.ignore_patterns("__pycache__"),
+            )
+
+    relative_dir = Path(os.path.relpath(tmp_path, repo_root))
+    # Keep outputs inside tmp_path even if a script resolves paths against cwd.
+    nested_dirs = ["nested"] * relative_dir.parts.count("..")
+    cwd = tmp_path.joinpath("cwd", *nested_dirs)
+    cwd.mkdir(parents=True)
+    return repo_root, cwd, relative_dir
+
+
+def test_seed_script_resolves_relative_db_from_outside_repo(relative_script_paths):
+    repo_root, cwd, relative_dir = relative_script_paths
+    db = relative_dir / "seed.db"
+    result = subprocess.run(
+        [sys.executable, "-B", str(repo_root / "scripts" / "seed.py"),
+         "--db", str(db), "--today", "2026-12-11"],
+        cwd=cwd, capture_output=True, text=True, encoding="utf-8",
+    )
+
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert (repo_root / db).is_file()
+    assert not (cwd / db).exists()
+
+
+def test_build_docs_resolves_relative_paths_from_outside_repo(relative_script_paths):
+    repo_root, cwd, relative_dir = relative_script_paths
+    db = relative_dir / "seed.db"
+    out = relative_dir / "rag.jsonl"
+    seed_database(str(repo_root / db), SEED_FILE, date(2026, 12, 11))
+    result = subprocess.run(
+        [sys.executable, "-B", str(repo_root / "scripts" / "build_docs.py"),
+         "--db", str(db), "--out", str(out)],
+        cwd=cwd, capture_output=True, text=True, encoding="utf-8",
+    )
+
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert (repo_root / out).is_file()
+    assert not (cwd / out).exists()
