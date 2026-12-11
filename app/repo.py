@@ -106,3 +106,8 @@ def get_post(conn: sqlite3.Connection, post_id: int) -> dict | None:
         (post_id,),
     )
     return dict(row, tags=_get_tags(conn, post_id), comments=[dict(comment) for comment in comments])
+
+
+def list_posts_full(conn: sqlite3.Connection) -> list[dict]:
+    rows = conn.execute("SELECT id FROM posts ORDER BY id")
+    return [get_post(conn, row["id"]) for row in rows]
