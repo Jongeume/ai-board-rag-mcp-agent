@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>글 작성</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/js/api.js" defer></script>
+  <script src="/static/js/new.js" defer></script>
+</head>
+<body>
+  <main>
+    <nav><a href="/">게시판 목록</a></nav>
+    <h1>글 작성</h1>
+    <form id="post-form" method="post" novalidate>
+      <label>제목 <input name="title" required></label>
+      <label>본문 <textarea name="body" rows="8" required></textarea></label>
+      <label>태그 (쉼표로 구분) <input name="tags"></label>
+      <label>작성자 <input name="author"></label>
+      <button type="submit">저장</button>
+      <p id="post-error" class="error" role="alert"></p>
+    </form>
+  </main>
+</body>
+</html>

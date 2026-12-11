@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>게시글</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/js/api.js" defer></script>
+  <script src="/static/js/post.js" defer></script>
+</head>
+<body>
+  <main>
+    <nav><a href="/">게시판 목록</a></nav>
+    <h1 id="post-title">게시글</h1>
+    <div id="post-content" hidden>
+      <article>
+        <p id="post-meta" class="meta"></p>
+        <p id="post-tags" class="meta"></p>
+        <p id="post-body" class="preserve-lines"></p>
+      </article>
+      <button id="summary-btn" type="button">AI 요약</button>
+      <p id="summary-result" class="preserve-lines" role="status"></p>
+      <section aria-labelledby="comments-heading">
+        <h2 id="comments-heading">댓글</h2>
+        <ul id="comment-list" class="entries"></ul>
+        <form id="comment-form" method="post" novalidate>
+          <label>작성자 <input name="author"></label>
+          <label>댓글 내용 <textarea name="body" rows="3" required></textarea></label>
+          <button type="submit">댓글 등록</button>
+          <p id="comment-error" class="error" role="alert"></p>
+        </form>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

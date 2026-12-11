@@ -35,6 +35,18 @@ def create_app(config: dict | None = None) -> Flask:
     app.teardown_appcontext(close_db)
     app.register_blueprint(posts_blueprint)
 
+    @app.get("/")
+    def index_page():
+        return app.send_static_file("index.html")
+
+    @app.get("/new")
+    def new_page():
+        return app.send_static_file("new.html")
+
+    @app.get("/posts/<int:post_id>")
+    def post_page(post_id: int):
+        return app.send_static_file("post.html")
+
     @app.errorhandler(HTTPException)
     def handle_http_error(error: HTTPException):
         message = _API_ERROR_MESSAGES.get(error.code)
