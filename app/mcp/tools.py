@@ -7,7 +7,8 @@ from typing import TYPE_CHECKING
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 
-from app import db, repo
+from app import db, repo, summary
+from app.rag import store
 
 
 if TYPE_CHECKING:
@@ -48,6 +49,25 @@ class GetPostInput(BaseModel):
     post_id: int = Field(ge=1)
 
 
+class _DraftInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    title: str | None = None
+    body: str = Field(max_length=5000)
+
+    @property
+    def text(self) -> str:
+        return f"{self.title}\n\n{self.body}" if self.title else self.body
+
+
+class SuggestTagsInput(_DraftInput):
+    limit: int = Field(default=5, ge=1, le=10)
+
+
+class DetectDuplicateInput(_DraftInput):
+    k: int = Field(default=5, ge=1, le=10)
+
+
 class PostNotFoundError(Exception):
     pass
 
@@ -83,7 +103,54 @@ def get_post(inputs: GetPostInput, ctx: ToolContext) -> dict:
     return post
 
 
+def summarize_thread(inputs: GetPostInput, ctx: ToolContext) -> dict:
+    post = get_post(inputs, ctx)
+    prompt = summary.build_summary_prompt(post)
+    return {"post_id": post["id"], "title": post["title"], "summary": ctx.generate(prompt)}
+
+
+def _search_draft(text: str, ctx: ToolContext, k: int = 5) -> list[dict]:
+    vector = ctx.embed([text], "query")[0]
+    return store.search(ctx.index_path, vector, k=k)
+
+
+def suggest_tags(inputs: SuggestTagsInput, ctx: ToolContext) -> dict:
+    hits = _search_draft(inputs.text, ctx)
+    with closing(db.connect(ctx.db_path)) as conn:
+        posts = repo.list_posts(conn)
+
+    draft = inputs.text.casefold()
+    scores = {tag: float(tag.casefold() in draft) for post in posts for tag in post["tags"]}
+    for hit in hits:
+        for tag in hit["tags"]:
+            if tag in scores:
+                scores[tag] += max(0.0, hit["score"])
+
+    ranked = sorted((tag for tag in scores if scores[tag] > 0), key=lambda tag: (-scores[tag], tag))
+    return {"tags": ranked[:inputs.limit]}
+
+
+def detect_duplicate(inputs: DetectDuplicateInput, ctx: ToolContext) -> dict:
+    hits = _search_draft(inputs.text, ctx, k=inputs.k)
+    if not hits:
+        return {"level": "low", "top_score": 0.0, "candidates": []}
+
+    top_score = hits[0]["score"]
+    if top_score >= ctx.dup_high:
+        level = "high"
+    elif top_score >= ctx.dup_medium:
+        level = "medium"
+    else:
+        level = "low"
+    fields = ("post_id", "title", "score")
+    candidates = [{field: hit[field] for field in fields} for hit in hits]
+    return {"level": level, "top_score": top_score, "candidates": candidates}
+
+
 TOOL_DEFINITIONS = (
     ("search_posts", "키워드, 태그, 기간으로 게시글을 검색합니다.", SearchPostsInput, search_posts),
     ("get_post", "게시글 ID로 본문과 댓글을 조회합니다.", GetPostInput, get_post),
+    ("summarize_thread", "게시글 본문과 댓글을 요약합니다.", GetPostInput, summarize_thread),
+    ("suggest_tags", "제목과 본문에 어울리는 기존 태그를 추천합니다.", SuggestTagsInput, suggest_tags),
+    ("detect_duplicate", "초안과 유사한 게시글을 찾아 중복 가능성을 판단합니다.", DetectDuplicateInput, detect_duplicate),
 )

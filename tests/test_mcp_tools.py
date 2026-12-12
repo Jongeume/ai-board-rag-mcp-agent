@@ -7,15 +7,23 @@ from unittest.mock import Mock
 
 import pytest
 
-from app import db, llm, repo
+from app import db, llm, repo, summary
 from app.mcp import tools
 from app.mcp.registry import call_tool, context_from_app, context_from_env, list_tools
 from app.rag import embeddings, store
+from tests.fakes import SAMPLE_POSTS, fake_embed, make_index, seed_sample_posts
 
 
 @pytest.fixture
 def ctx(app):
     return context_from_app(app)
+
+
+@pytest.fixture
+def indexed_ctx(ctx):
+    seed_sample_posts(ctx.db_path)
+    make_index(SAMPLE_POSTS, ctx.index_path)
+    return replace(ctx, embed=fake_embed, generate=Mock(side_effect=AssertionError("생성 호출 금지")))
 
 
 @pytest.fixture
@@ -72,6 +80,12 @@ def test_unknown_tool(ctx):
         ("search_posts", {"since": "20261210"}, "since: YYYY-MM-DD 형식의 날짜여야 합니다"),
         ("search_posts", {"until": "2026-12-12T09:30:00"}, "until: YYYY-MM-DD 형식의 날짜여야 합니다"),
         ("search_posts", {"until": "2026-02-30"}, "until: YYYY-MM-DD 형식의 날짜여야 합니다"),
+        ("summarize_thread", {"post_id": True}, "post_id: Input should be a valid integer"),
+        ("suggest_tags", {}, "body: Field required"),
+        ("suggest_tags", {"body": "가" * 5001}, "body: String should have at most 5000 characters"),
+        ("suggest_tags", {"body": "초안", "limit": 11}, "limit: Input should be less than or equal to 10"),
+        ("detect_duplicate", {"body": "초안", "k": 0}, "k: Input should be greater than or equal to 1"),
+        ("detect_duplicate", {"body": "초안", "extra": 1}, "extra: Extra inputs are not permitted"),
     ],
 )
 def test_invalid_args_are_reported_and_logged(ctx, name, args, message):
@@ -108,6 +122,133 @@ def test_get_post_returns_body_and_comments_or_not_found(ctx, posts):
     assert call_tool("get_post", {"post_id": detail["id"]}, ctx) == {"ok": True, "result": detail}
     assert call_tool("get_post", {"post_id": 999}, ctx) == {
         "ok": False, "error": {"code": "not_found", "message": "게시글을 찾을 수 없습니다"},
+    }
+
+
+def test_summarize_thread_uses_summary_prompt_and_context_generate(ctx, posts, monkeypatch):
+    _, post = posts
+    generate = Mock(return_value="가짜 요약")
+    direct_generate = Mock(side_effect=AssertionError("직접 생성 호출 금지"))
+    monkeypatch.setattr(llm, "generate", direct_generate)
+    assert call_tool("summarize_thread", {"post_id": post["id"]}, replace(ctx, generate=generate)) == {
+        "ok": True, "result": {"post_id": post["id"], "title": post["title"], "summary": "가짜 요약"},
+    }
+    generate.assert_called_once_with(summary.build_summary_prompt(post))
+    direct_generate.assert_not_called()
+
+
+def test_summarize_thread_missing_post_skips_generation(ctx):
+    generate = Mock()
+    assert call_tool("summarize_thread", {"post_id": 999}, replace(ctx, generate=generate)) == {
+        "ok": False, "error": {"code": "not_found", "message": "게시글을 찾을 수 없습니다"},
+    }
+    generate.assert_not_called()
+
+
+def test_summarize_thread_preserves_generation_error(ctx, posts):
+    _, post = posts
+    generate = Mock(side_effect=llm.LLMError("요약 서비스 오류"))
+    assert call_tool("summarize_thread", {"post_id": post["id"]}, replace(ctx, generate=generate)) == {
+        "ok": False, "error": {"code": "upstream_error", "message": "요약 서비스 오류"},
+    }
+
+
+@pytest.mark.parametrize("title_args", [{}, {"title": ""}])
+def test_suggest_tags_ranks_similar_posts_with_optional_title(indexed_ctx, title_args):
+    args = {"body": SAMPLE_POSTS[1]["body"], "limit": 2, **title_args}
+    response = call_tool("suggest_tags", args, indexed_ctx)
+    assert response["ok"] is True
+    tags = response["result"]["tags"]
+    assert len(tags) <= args["limit"]
+    assert set(tags) == {"RAG", "청크"}
+    indexed_ctx.generate.assert_not_called()
+
+
+@pytest.mark.parametrize("args", [
+    {"title": "RAG 학습 노트", "body": "새로운 주제 소개"},
+    {"body": "운영체제 학습 노트"},
+])
+def test_suggest_tags_boosts_existing_names_in_draft(indexed_ctx, args):
+    expected = "RAG" if "title" in args else "운영체제"
+    assert call_tool("suggest_tags", dict(args, limit=1), indexed_ctx) == {
+        "ok": True, "result": {"tags": [expected]},
+    }
+
+
+def test_suggest_tags_sums_scores_and_filters_tags_missing_from_db(ctx, monkeypatch):
+    seed_sample_posts(ctx.db_path)
+    hits = [
+        {"score": 0.8, "tags": ["TCP", "삭제된 태그"]},
+        {"score": 0.6, "tags": ["청크"]},
+        {"score": 0.4, "tags": ["청크"]},
+    ]
+    query = [1.0]
+    embed = Mock(return_value=[query])
+    search = Mock(return_value=hits)
+    monkeypatch.setattr(store, "search", search)
+    args = {"body": "새로운 주제 소개", "limit": 3}
+    assert call_tool("suggest_tags", args, replace(ctx, embed=embed)) == {
+        "ok": True, "result": {"tags": ["청크", "TCP"]},
+    }
+    embed.assert_called_once_with([args["body"]], "query")
+    assert search.call_args.args[0] == ctx.index_path
+
+
+@pytest.mark.parametrize("name", ["suggest_tags", "detect_duplicate"])
+def test_draft_tools_report_missing_index(ctx, name):
+    assert call_tool(name, {"body": "초안"}, replace(ctx, embed=fake_embed)) == {
+        "ok": False,
+        "error": {
+            "code": "upstream_error",
+            "message": "검색 색인이 없습니다. scripts/build_index.py 를 먼저 실행하세요",
+        },
+    }
+    assert not Path(ctx.index_path).exists()
+
+
+def test_detect_duplicate_ranks_identical_body_first(indexed_ctx):
+    post = SAMPLE_POSTS[0]
+    response = call_tool("detect_duplicate", {"body": post["body"], "k": 1}, indexed_ctx)
+    assert response["ok"] is True
+    result = response["result"]
+    assert result["level"] == "high"
+    assert 0.85 <= result["top_score"] <= 1.000001
+    assert result["candidates"] == [
+        {"post_id": post["id"], "title": post["title"], "score": result["top_score"]},
+    ]
+
+
+def test_detect_duplicate_rates_unrelated_body_low(indexed_ctx):
+    response = call_tool("detect_duplicate", {"body": "오늘 점심은 김밥."}, indexed_ctx)
+    assert response["ok"] is True
+    assert response["result"]["level"] == "low"
+    assert response["result"]["top_score"] < indexed_ctx.dup_medium
+
+
+@pytest.mark.parametrize(("dup_high", "dup_medium", "level"), [
+    (0.8, 0.6, "high"),
+    (0.80001, 0.8, "medium"),
+    (0.9, 0.80001, "low"),
+])
+def test_detect_duplicate_uses_context_thresholds_and_searches_full_draft(
+    ctx, monkeypatch, dup_high, dup_medium, level,
+):
+    candidate = {"post_id": 1, "title": "기존 글", "score": 0.8}
+    search = Mock(return_value=[dict(candidate, tags=[], text="본문", chunk_id="1-0")])
+    monkeypatch.setattr(store, "search", search)
+    embed = Mock(return_value=[[1.0]])
+    ctx = replace(ctx, embed=embed, dup_high=dup_high, dup_medium=dup_medium)
+    assert call_tool("detect_duplicate", {"title": "초안 제목", "body": "초안 본문"}, ctx) == {
+        "ok": True, "result": {"level": level, "top_score": 0.8, "candidates": [candidate]},
+    }
+    embed.assert_called_once_with(["초안 제목\n\n초안 본문"], "query")
+    search.assert_called_once_with(ctx.index_path, [1.0], k=5)
+
+
+def test_detect_duplicate_rates_empty_index_low(ctx):
+    make_index([], ctx.index_path)
+    assert call_tool("detect_duplicate", {"body": "초안"}, replace(ctx, embed=fake_embed)) == {
+        "ok": True, "result": {"level": "low", "top_score": 0.0, "candidates": []},
     }
 
 
@@ -159,10 +300,15 @@ def test_unwritable_log_does_not_raise(ctx, tmp_path):
 
 def test_list_tools_exposes_model_schemas():
     specs = list_tools()
-    assert {spec["name"] for spec in specs} == {"get_post", "search_posts"}
+    assert {spec["name"] for spec in specs} == {
+        "get_post", "search_posts", "summarize_thread", "suggest_tags", "detect_duplicate",
+    }
     schemas = {
         "get_post": (tools.GetPostInput, {"post_id"}, ["post_id"]),
         "search_posts": (tools.SearchPostsInput, {"keyword", "tag", "since", "until", "limit"}, []),
+        "summarize_thread": (tools.GetPostInput, {"post_id"}, ["post_id"]),
+        "suggest_tags": (tools.SuggestTagsInput, {"title", "body", "limit"}, ["body"]),
+        "detect_duplicate": (tools.DetectDuplicateInput, {"title", "body", "k"}, ["body"]),
     }
     for spec in specs:
         assert spec["description"]
@@ -174,6 +320,8 @@ def test_list_tools_exposes_model_schemas():
         assert set(schema["properties"]) == properties
         assert schema.get("required", []) == required
     assert tools.SearchPostsInput.model_json_schema()["properties"]["limit"]["default"] == 10
+    assert tools.SuggestTagsInput.model_json_schema()["properties"]["limit"]["default"] == 5
+    assert tools.DetectDuplicateInput.model_json_schema()["properties"]["k"]["default"] == 5
 
 
 @pytest.mark.parametrize("empty", ["", " \t"])
