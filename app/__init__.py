@@ -1,11 +1,29 @@
+import os
 from contextlib import closing
 
 from dotenv import load_dotenv
 from flask import Flask, request
 from werkzeug.exceptions import HTTPException, InternalServerError
 
-from .db import REPO_ROOT, close_db, connect, default_db_path, init_db
+from .ai_api import ai_api as ai_blueprint
+from .db import REPO_ROOT, close_db, connect, default_db_path, init_db, resolve_repo_path
 from .posts import posts as posts_blueprint
+from .rag.ask import MIN_SCORE
+from .rag.embeddings import DEFAULT_EMBED_MODEL
+
+
+_AI_PATH_DEFAULTS = {
+    "RAG_INDEX_PATH": "data/chroma",
+    "TOOL_LOG_PATH": "data/logs/tool_calls.jsonl",
+    "AGENT_LOG_PATH": "data/logs/agent_runs.jsonl",
+}
+_AI_DEFAULTS = {
+    **_AI_PATH_DEFAULTS,
+    "GEMINI_EMBED_MODEL": DEFAULT_EMBED_MODEL,
+    "RAG_MIN_SCORE": MIN_SCORE,
+    "DUP_HIGH": 0.85,
+    "DUP_MEDIUM": 0.70,
+}
 
 
 _API_ERROR_MESSAGES = {
@@ -23,8 +41,11 @@ def create_app(config: dict | None = None) -> Flask:
     load_dotenv()
     app = Flask(__name__, static_folder=str(REPO_ROOT / "static"), static_url_path="/static")
     app.config.from_mapping(DATABASE=default_db_path())
+    app.config.from_mapping({key: os.getenv(key, "").strip() or default for key, default in _AI_DEFAULTS.items()})
     if config is not None:
         app.config.update(config)
+    for key in _AI_PATH_DEFAULTS:
+        app.config[key] = resolve_repo_path(str(app.config[key]))
 
     db_path = app.config["DATABASE"]
     with closing(connect(db_path)) as conn, conn:
@@ -38,6 +59,7 @@ def create_app(config: dict | None = None) -> Flask:
 
     app.teardown_appcontext(close_db)
     app.register_blueprint(posts_blueprint)
+    app.register_blueprint(ai_blueprint)
 
     @app.get("/")
     def index_page():
