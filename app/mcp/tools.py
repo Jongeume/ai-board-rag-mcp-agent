@@ -16,13 +16,17 @@ if TYPE_CHECKING:
 
 
 DRAFT_BODY_MAX_LENGTH = 5000
+DRAFT_TITLE_MAX_LENGTH = 200
+TAG_MAX_LENGTH = 50
+# SQLite INTEGER 는 부호 있는 64비트다
+MAX_POST_ID = 2**63 - 1
 
 
 class SearchPostsInput(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     keyword: str | None = Field(default=None, max_length=100)
-    tag: str | None = None
+    tag: str | None = Field(default=None, max_length=TAG_MAX_LENGTH)
     since: str | None = None
     until: str | None = None
     limit: int = Field(default=10, ge=1, le=20)
@@ -49,13 +53,13 @@ class SearchPostsInput(BaseModel):
 class GetPostInput(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    post_id: int = Field(ge=1)
+    post_id: int = Field(ge=1, le=MAX_POST_ID)
 
 
 class _DraftInput(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    title: str | None = None
+    title: str | None = Field(default=None, max_length=DRAFT_TITLE_MAX_LENGTH)
     body: str = Field(max_length=DRAFT_BODY_MAX_LENGTH)
 
     @property

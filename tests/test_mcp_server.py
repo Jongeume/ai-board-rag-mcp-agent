@@ -55,6 +55,7 @@ def test_get_post_returns_registry_result(ctx):
     [
         ({"post_id": "1"}, "post_id: Input should be a valid integer"),
         ({"post_id": 1, "zz": 2}, "zz: Extra inputs are not permitted"),
+        ({"post_id": 2**64}, "post_id: Input should be less than or equal to 9223372036854775807"),
     ],
 )
 def test_invalid_input_reaches_registry_unchanged(ctx, args, message):

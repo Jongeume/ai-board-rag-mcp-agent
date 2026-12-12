@@ -222,3 +222,54 @@ def test_agent_run_writes_no_logs_in_repo(client, board, monkeypatch, app):
     after = sorted(p.name for p in logs.glob("*")) if logs.exists() else []
     assert after == before
     assert Path(app.config["AGENT_LOG_PATH"]).exists()
+
+
+@pytest.mark.parametrize(("name", "args"), [
+    ("get_post", {"post_id": 2**64}),
+    ("get_post", {"post_id": -(2**63) - 1}),
+    ("search_posts", {"keyword": "RAG", "limit": 2**64}),
+    ("detect_duplicate", {"body": "초안", "k": 10**30}),
+])
+def test_agent_run_rejects_llm_tool_args_outside_int64_without_500(client, board, monkeypatch, name, args):
+    use_model(monkeypatch, FakeToolModel(messages=iter([
+        {"intent": "rag_qa"}, tool_calls(("huge", name, args)), "끝", "끝", "끝",
+    ])))
+
+    response = post(client, request="프로세스 스레드 글 찾아줘")
+
+    assert response.status_code == 200
+    data = response.get_json()
+    assert all(step["tool"] != name or step["args"] != args for step in data["steps"])
+    assert any(f"tool 선택 LLM 실패 ({name})" in failure and "정수 범위" in failure for failure in data["failures"])
+
+
+@pytest.mark.parametrize("request_text", ["이슈 #0 관련 글 찾아줘", "#0 댓글 요약해줘"])
+def test_agent_run_ignores_zero_post_number_in_request_text(client, board, monkeypatch, request_text):
+    use_model(monkeypatch, FakeToolModel(messages=iter([{"intent": "rag_qa"}, "끝", "끝", "끝"])))
+
+    response = post(client, request=request_text)
+
+    assert response.status_code == 200
+
+
+def test_agent_run_rejects_oversized_id_with_space_before_beon(client, monkeypatch):
+    monkeypatch.setattr(run, "run_request", lambda *args, **kwargs: pytest.fail("Agent에 넘기기 전에 검증해야 합니다"))
+
+    response = post(client, request=f"{2**64} 번 글 댓글 요약해줘")
+
+    assert response.status_code == 400
+
+
+def test_agent_run_does_not_repeat_same_failure(client, board, monkeypatch):
+    def broken():
+        raise llm.LLMError("GEMINI_API_KEY가 설정되지 않았습니다")
+
+    monkeypatch.setattr(chat_model, "make_chat_model", broken)
+    for body in (
+        {"request": "이 초안을 점검해줘", "mode": "check", "draft": {"body": EXAMPLE}},
+        {"request": "#1 댓글 요약해줘"},
+    ):
+        response = post(client, **body)
+        assert response.status_code == 200
+        failures = response.get_json()["failures"]
+        assert len(failures) == len(set(failures)), failures

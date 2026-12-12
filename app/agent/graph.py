@@ -104,6 +104,18 @@ def _rule_calls(state, ctx, continuing):
     return calls, failures
 
 
+def _out_of_int64(value):
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return not -(2**63) <= value <= 2**63 - 1
+    if isinstance(value, dict):
+        return any(_out_of_int64(item) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_out_of_int64(item) for item in value)
+    return False
+
+
 def _error(code, message):
     return {"ok": False, "error": {"code": code, "message": message}}
 
@@ -171,6 +183,14 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=6, *, checkpointer=Non
                     name = invalid.get("name") or "이름 없음"
                     reason = invalid.get("error") or "tool 호출 인자를 해석할 수 없습니다"
                     failures.append(f"tool 선택 LLM 실패 ({name}): {reason}")
+                # 64비트 밖 정수는 상태 저장(체크포인트 직렬화)부터 실패하므로 실행 전에 걸러 실패로 남긴다.
+                kept = []
+                for call in selection.tool_calls:
+                    if _out_of_int64(call["args"]):
+                        failures.append(f"tool 선택 LLM 실패 ({call['name']}): 인자 정수가 64비트 정수 범위를 벗어났습니다")
+                    else:
+                        kept.append(call)
+                selection = AIMessage(content=selection.content, tool_calls=kept)
             except Exception as exc:
                 failures.append(f"tool 선택 LLM 실패: {str(exc) or type(exc).__name__}")
 
@@ -189,6 +209,8 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=6, *, checkpointer=Non
         remaining = max_steps - state["step_count"]
         calls = [{**call, "id": call["id"] or uuid4().hex} for call in selection.tool_calls[:remaining]]
         selection = selection.model_copy(update={"tool_calls": calls, "invalid_tool_calls": []})
+        failures = [failure for i, failure in enumerate(failures)
+                    if failure not in state["failures"] and failure not in failures[:i]]
         _log(state, "select_tool", source=source, tools=[call["name"] for call in calls])
         return {"messages": [selection], "failures": failures, "supplemented": supplemented}
 

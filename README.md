@@ -66,7 +66,7 @@ SQLite의 `posts`와 `comments`는 글 ID로 연결된다. `post_tags`가 `posts
 
 ## 테스트 질문과 실행 결과
 
-12월 12일, seed 글 30개를 색인한 DB에서 `gemini-3.5-flash-lite`로 확인했다. 첫째와 넷째 질문은 Orca 브라우저의 AI 도우미에서, 나머지는 `POST /api/rag/ask`에서 실행했다.
+12월 12일, seed 글 30개를 색인한 DB에서 `.env`의 `GEMINI_MODEL=gemini-3.5-flash-lite`로 확인했다 (기본값 `gemini-3.1-flash-lite`가 아님). 첫째와 넷째 질문은 Orca 브라우저의 AI 도우미에서, 나머지는 `POST /api/rag/ask`에서 실행했다.
 
 | 질문 | 답변 요지 | 화면 또는 API의 첫 출처 |
 | --- | --- | --- |

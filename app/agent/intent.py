@@ -5,9 +5,7 @@ from langchain_core.language_models import BaseChatModel
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.agent.state import AgentState, Draft, Intent, NO_CHAT_MODEL, RouteIntent
-
-
-MAX_POST_ID = 2**63 - 1
+from app.mcp.tools import MAX_POST_ID
 
 
 class RouteDecision(BaseModel):
@@ -23,7 +21,7 @@ _RULES: tuple[tuple[Intent, tuple[str, ...]], ...] = (
     ("duplicate_check", ("중복", "올려도", "새 글로")),
     ("rag_qa", ("찾아", "알려", "설명", "있나", "어떤 글")),
 )
-_POST_NUMBER = re.compile(r"#([0-9]+)|\b([0-9]+)번\s*글")
+_POST_NUMBER = re.compile(r"#([0-9]+)|\b([0-9]+)\s*번\s*글")
 _PARTICLES = "은는이가을를에의와과도로"
 _STOP_WORDS = set(
     "이 그 저 글 게시글 질문 좀 해줘 알려줘 찾아줘 정리해줘 요약해줘 추천해줘 주세요 부탁해".split()
@@ -35,8 +33,9 @@ def _has_draft_body(draft: Draft | None) -> bool:
 
 
 def extract_post_id(request: str) -> int | None:
+    # "#0" 은 글 번호가 아닌 표기로 보고 무시한다. 범위 밖의 큰 번호는 그대로 돌려줘 API 가 400 으로 거른다.
     number = _POST_NUMBER.search(request)
-    return int(number[1] or number[2]) if number else None
+    return (int(number[1] or number[2]) or None) if number else None
 
 
 def classify_rules(
