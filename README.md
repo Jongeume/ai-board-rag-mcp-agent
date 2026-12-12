@@ -1,25 +1,90 @@
-# week16
+# week16 · AI 게시판 도우미
 
-크래프톤 정글 16주차 과제 저장소.
+크래프톤 정글 16주차 과제. 게시글과 댓글을 SQLite에 저장하고, 게시판을 근거로 질문에 답하거나 새 글 초안을 점검한다. Flask, HTML/CSS/JavaScript, Chroma, Gemini, FastMCP, LangGraph를 사용한다.
 
-- 과제 요구사항 : (추가 예정)
+## 실행
 
-## Day 1~2 게시판 실행
-
-저장소 루트에서 Python 3.13 가상환경 `.venv`로 실행한다. AI 요약을 사용하려면 `.env.example`을 `.env`로 복사하고 `GEMINI_API_KEY`에 키를 넣는다.
+저장소 루트에서 Python 3.13으로 실행한다. `.env.example`을 `.env`로 복사한 뒤 `GEMINI_API_KEY`를 설정한다.
 
 ```powershell
+python -m venv .venv
+.venv/Scripts/python -m pip install -r requirements.txt
 .venv/Scripts/python scripts/seed.py
+.venv/Scripts/python scripts/build_index.py
 .venv/Scripts/python run.py
 ```
 
-[게시판 열기](http://127.0.0.1:5000). 데이터를 다시 넣을 때는 `scripts/seed.py --reset`을 실행한다. **직접 작성한 게시글과 댓글도 지워진다.**
+기본 주소는 `http://127.0.0.1:5000`이다. seed가 들어 있는 DB를 초기화하려면 `scripts/seed.py --reset`을 실행한다. 직접 작성한 글과 댓글도 삭제된다. 글이나 댓글을 추가한 뒤 검색에 반영하려면 색인을 다시 만든다.
 
-다른 터미널에서 다음 명령으로 Gemini 응답을 확인하거나 RAG용 JSONL을 만든다.
+| 환경 변수 | 기본값과 용도 |
+| --- | --- |
+| `GEMINI_API_KEY` | 요약, 임베딩, 답변 생성, Agent의 LLM 단계에 사용 |
+| `GEMINI_MODEL` | `gemini-3.1-flash-lite`, 요약 및 답변 모델 |
+| `GEMINI_EMBED_MODEL` | `gemini-embedding-001`, 색인과 질의 임베딩 모델 |
+| `DATABASE_PATH` | `instance/board.db`, SQLite 파일 |
+| `RAG_INDEX_PATH` | `data/chroma`, Chroma 색인 경로 |
+| `RAG_MIN_SCORE` | `0.67`, RAG 근거와 초안 관련 글의 최소 점수 |
+| `DUP_HIGH` / `DUP_MEDIUM` | `0.85` / `0.70`, 초안 중복 수준 문턱 |
+| `TOOL_LOG_PATH` / `AGENT_LOG_PATH` | `data/logs/tool_calls.jsonl` / `data/logs/agent_runs.jsonl` |
+
+## 화면과 API
+
+| 화면 | 기능 |
+| --- | --- |
+| `/` | 게시글 제목, 작성자, 태그, 작성일 |
+| `/posts/<id>` | 게시글 본문, 댓글 작성, AI 댓글 요약 |
+| `/new` | 게시글 작성, AI로 점검, 추천 제목·태그 적용 및 저장 |
+| `/assistant` | 게시판 질문과 참고 글, Agent 분류·도구·단계·실패 표시 |
+
+| 메서드와 경로 | 기능 |
+| --- | --- |
+| `GET /api/posts` | 게시글 목록 |
+| `GET /api/posts/<id>` | 글과 댓글 상세 |
+| `POST /api/posts` | 게시글 작성 |
+| `POST /api/posts/<id>/comments` | 댓글 작성 |
+| `POST /api/posts/<id>/summary` | 글과 댓글 요약 |
+| `POST /api/rag/ask` | 게시판 근거로 답변 |
+| `POST /api/agent/run` | 자연어 요청 또는 초안 점검 |
+
+`/api/agent/run`은 글 번호로 1 이상 SQLite의 부호 있는 64비트 정수 범위를 허용한다. 초안은 제목 200자, 본문 5,000자, 태그 20개와 태그당 50자까지 받는다.
+
+SQLite의 `posts`와 `comments`는 글 ID로 연결된다. `post_tags`가 `posts`와 `tags`의 다대다 관계를 기록한다. `seed/posts.json`의 글과 댓글은 로컬 DB 초기 데이터로 사용된다.
+
+## RAG, MCP, Agent
+
+- **RAG**는 제목·본문·태그·댓글을 검색 문서로 만든다. Chroma에서 질문과 chunk의 코사인 유사도를 비교하고 글마다 가장 높은 점수의 chunk를 고른다. 문턱 이상 근거를 context에 담고 Gemini 답변과 출처 ID·제목을 표시한다. 근거가 없으면 근거 부족 문구를 반환한다.
+- **MCP**는 `search_posts`(키워드·태그·기간 검색), `get_post`(본문·댓글 조회), `summarize_thread`(댓글 흐름 요약), `suggest_tags`(기존 태그 추천), `detect_duplicate`(초안 유사도)를 제공한다. 레지스트리가 입력을 검증하고 결과와 오류 코드를 로그로 남긴다.
+- **Agent**는 게시판 질문, 중복 확인, 글쓰기 보조, 댓글 요약 요청을 분류한다. 도구를 실행하고 결과를 확인한 뒤 최대 6단계에서 답변을 작성한다. 같은 도구와 인자의 재호출을 막고 도구별 실행을 최대 3회로 제한한다. 초안 점검은 중복 가능성, 관련 글, 새 글 또는 기존 글 댓글 제안, 개선 제목, 태그를 반환한다.
 
 ```powershell
-.venv/Scripts/python scripts/llm_smoke.py
-.venv/Scripts/python scripts/build_docs.py
+.venv/Scripts/python scripts/mcp_demo.py
+.venv/Scripts/python scripts/agent_graph.py
+.venv/Scripts/python -m pytest -q
 ```
 
-[Day 1~2 흐름 설명과 확인 기록](docs/flow/day1-2.md)
+[Day 1~2 게시판 흐름](docs/flow/day1-2.md) · [Day 3~5 AI 처리 흐름과 실행 기록](docs/flow/day3-5.md)
+
+## 테스트 질문과 실행 결과
+
+12월 12일, seed 글 30개를 색인한 DB에서 `gemini-3.5-flash-lite`로 확인했다. 첫째와 넷째 질문은 Orca 브라우저의 AI 도우미에서, 나머지는 `POST /api/rag/ask`에서 실행했다.
+
+| 질문 | 답변 요지 | 화면 또는 API의 첫 출처 |
+| --- | --- | --- |
+| 프로세스와 스레드의 문맥 교환 비용은 왜 다른가요? | 프로세스 전환은 주소 공간도 바꾸므로 페이지 테이블과 주소 변환 캐시 상태에 영향을 준다. | #1 프로세스와 스레드의 문맥 교환 비용은 왜 다른가요? (0.836) |
+| 통합 테스트에서 임시 DB를 어디서 만들면 좋을까요? | 테스트별 임시 파일을 fixture에서 만들고 앱 설정에 DB 경로를 넘긴다. | #2 통합 테스트에서 임시 DB를 어디서 만들면 좋을까요? (0.804) |
+| 다익스트라에서 큐에 남은 오래된 거리를 건너뛰는 이유는 무엇인가요? | 오래된 거리로 다시 탐색해도 더 짧은 후보가 생기지 않아 같은 간선 순회를 줄일 수 있다. | #3 다익스트라에서 큐에 남은 오래된 거리를 건너뛰는 이유 (0.811) |
+| 오늘 점심 메뉴 | 근거가 부족합니다. 관련 게시글을 찾지 못했습니다. | 없음 |
+| 베란다에서 바질을 키울 때 물을 얼마나 줘야 하나요? | 근거가 부족합니다. 관련 게시글을 찾지 못했습니다. | 없음 |
+
+## 통합 시나리오
+
+Orca 브라우저에서 과제의 프로세스·스레드 문맥 교환 질문을 입력하고 **AI로 점검**을 눌렀다. 1번 글이 유사도 0.848로 1위였고 댓글 2개가 표시됐다. 중복 가능성은 `medium`이었고 새 글 작성이 제안됐다. 화면의 도구 목록에는 `detect_duplicate`, `suggest_tags`, `get_post`가 표시됐다.
+
+개선 제목 “프로세스와 스레드의 문맥 교환(Context Switching) 비용 차이가 헷갈립니다”와 추천 태그 “스레드, 운영체제, 프로세스, 게시판, 성능 측정”을 폼에 적용했다. 저장한 뒤 시연용 DB의 `/posts/31`에서 제목과 과제 예시 본문을 확인했다.
+
+## 배운 점과 한계
+
+- 검색 점수와 답변 품질은 함께 확인해야 한다. 높은 유사도는 관련 글을 고르는 신호이며, 답변 출처는 실제 context에 넣은 글에서 조립해야 화면의 링크와 근거가 일치한다.
+- MCP 호출 형식과 Agent의 결과 처리를 분리하면 규칙 보충에도 검증과 로그를 재사용할 수 있다. 동일 호출 차단과 단계 상한을 모든 실행 경로에 적용해야 보충 동작도 예측할 수 있다.
+- 색인은 스냅샷이라 글과 댓글 변경 시 재생성이 필요하다. 이후에는 바뀐 글만 다시 색인하고, 더 다양한 예시로 유사도 문턱을 재평가할 수 있다.
+- Gemini의 응답 속도, 할당량, 분류 결과에 따라 실행이 달라질 수 있다. 로컬 회귀 테스트는 가짜 모델로 오류 경로를 재현하고, 실서비스 품질은 실제 키로 측정한다.
