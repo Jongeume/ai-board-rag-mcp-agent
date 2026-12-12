@@ -17,13 +17,25 @@
     <h1>AI 도우미</h1>
     <div class="assistant-question">
       <label for="assistant-question">질문<textarea id="assistant-question" rows="4"></textarea></label>
+      <label for="agent-post-id">대상 글 번호 (댓글 요약용, 선택)<input id="agent-post-id" type="number" min="1"></label>
+      <label for="agent-draft">초안 (중복 확인 · 글쓰기 보조용, 선택)<textarea id="agent-draft" rows="4"></textarea></label>
       <button id="ask-btn" type="button">게시판에 질문</button>
+      <button id="agent-btn" type="button">Agent 에게 맡기기</button>
       <p id="assistant-error" class="error" role="alert"></p>
     </div>
     <h2>답변</h2>
     <p id="assistant-answer" class="preserve-lines" role="status"></p>
     <h2>참고 게시글</h2>
     <ul id="assistant-sources" class="entries"></ul>
+    <section id="agent-info">
+      <p id="agent-intent" class="meta"></p>
+      <p id="agent-tools" class="meta"></p>
+      <p id="agent-failures" class="error"></p>
+      <details>
+        <summary>단계 목록</summary>
+        <ol id="agent-steps"></ol>
+      </details>
+    </section>
   </main>
 </body>
 </html>

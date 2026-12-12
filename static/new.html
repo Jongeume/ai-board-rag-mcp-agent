@@ -20,9 +20,21 @@
       <label>본문 <textarea name="body" rows="8" required></textarea></label>
       <label>태그 (쉼표로 구분) <input name="tags"></label>
       <label>작성자 <input name="author"></label>
+      <button id="ai-check-btn" type="button">AI로 점검</button>
       <button type="submit">저장</button>
       <p id="post-error" class="error" role="alert"></p>
     </form>
+    <section id="ai-check-panel" class="check-panel" hidden>
+      <h2>AI 점검 결과</h2>
+      <p id="ai-check-error" class="error" role="alert"></p>
+      <p id="ai-check-duplicate"></p>
+      <ul id="ai-check-related" class="entries"></ul>
+      <p id="ai-check-recommendation"></p>
+      <p>개선 제목 : <span id="ai-check-title"></span> <button id="apply-title-btn" type="button">제목 적용</button></p>
+      <p>추천 태그 : <span id="ai-check-tags"></span> <button id="apply-tags-btn" type="button">태그 적용</button></p>
+      <p id="ai-check-tools" class="meta"></p>
+      <p id="ai-check-failures" class="error"></p>
+    </section>
   </main>
 </body>
 </html>

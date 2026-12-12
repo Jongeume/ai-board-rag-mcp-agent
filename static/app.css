@@ -105,3 +105,14 @@ button:disabled {
 .error {
   color: #a22b2b;
 }
+
+.check-panel {
+  margin-top: 1.5rem;
+  padding: 1rem;
+  border: 1px solid #dce3ec;
+  border-radius: 0.3rem;
+}
+
+.check-panel[hidden] {
+  display: none;
+}

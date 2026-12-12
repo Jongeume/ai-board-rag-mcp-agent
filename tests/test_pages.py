@@ -71,3 +71,28 @@ def test_run_disables_debug():
     source = (REPO_ROOT / "run.py").read_text(encoding="utf-8")
     assert "debug=True" not in source
     assert "debug=False" in source
+
+
+def test_new_page_has_ai_check_controls(client):
+    html = client.get("/new").get_data(as_text=True)
+    for ident in ("ai-check-btn", "ai-check-panel", "ai-check-error", "apply-title-btn", "apply-tags-btn"):
+        assert f'id="{ident}"' in html, ident
+        button = re.search(rf'<button\b[^>]*\bid="{ident}"[^>]*>', html)
+        if ident.endswith("-btn"):
+            assert button is not None and 'type="button"' in button[0], ident
+    assert re.search(r'<button\b[^>]*\btype="submit"[^>]*>저장</button>', html)
+    assert len(re.findall(r'type="submit"', html)) == 1
+    source = (REPO_ROOT / "static" / "js" / "new.js").read_text(encoding="utf-8")
+    assert 'button[type=submit]' in source
+    assert "/api/agent/run" in source
+    assert "이 초안을 점검해줘" in source
+
+
+def test_assistant_page_has_agent_controls(client):
+    html = client.get("/assistant").get_data(as_text=True)
+    button = re.search(r'<button\b([^>]*)>Agent 에게 맡기기</button>', html)
+    assert button is not None and 'id="agent-btn"' in button[1] and 'type="button"' in button[1]
+    for ident in ("agent-post-id", "agent-draft", "agent-tools", "agent-failures", "agent-steps"):
+        assert f'id="{ident}"' in html, ident
+    source = (REPO_ROOT / "static" / "js" / "assistant.js").read_text(encoding="utf-8")
+    assert "/api/agent/run" in source
