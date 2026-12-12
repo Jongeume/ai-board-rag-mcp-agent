@@ -7,6 +7,7 @@ from langgraph.graph.message import add_messages
 
 RouteIntent = Literal["rag_qa", "duplicate_check", "writing_help", "thread_summary"]
 Intent = RouteIntent | Literal["check_draft"]
+NO_CHAT_MODEL = "채팅 모델을 사용할 수 없습니다"
 
 
 class Draft(TypedDict, total=False):
@@ -21,6 +22,7 @@ class AgentState(TypedDict, total=False):
     draft: Draft | None
     mode: str | None
     post_id: int | None
+    model_error: str
     intent: Intent
     matched: list[str]
     route_source: Literal["llm", "rules", "mode"]

@@ -6,6 +6,7 @@ from mcp.types import CallToolResult, TextContent
 from pydantic import Field
 
 from . import registry
+from .tools import DRAFT_BODY_MAX_LENGTH
 
 
 class BoardMCP(FastMCP):
@@ -49,7 +50,7 @@ def build_server(ctx: registry.ToolContext, caller: str = "mcp") -> BoardMCP:
 
     @server.tool(name="suggest_tags", description=descriptions["suggest_tags"], structured_output=False)
     def suggest_tags(
-        body: Annotated[str, Field(max_length=5000)],
+        body: Annotated[str, Field(max_length=DRAFT_BODY_MAX_LENGTH)],
         title: str | None = None,
         limit: Annotated[int, Field(ge=1, le=10)] = 5,
     ) -> dict:
@@ -57,7 +58,7 @@ def build_server(ctx: registry.ToolContext, caller: str = "mcp") -> BoardMCP:
 
     @server.tool(name="detect_duplicate", description=descriptions["detect_duplicate"], structured_output=False)
     def detect_duplicate(
-        body: Annotated[str, Field(max_length=5000)],
+        body: Annotated[str, Field(max_length=DRAFT_BODY_MAX_LENGTH)],
         title: str | None = None,
         k: Annotated[int, Field(ge=1, le=10)] = 5,
     ) -> dict:

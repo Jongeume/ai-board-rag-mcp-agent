@@ -9,6 +9,10 @@ from app.rag.ask import MIN_SCORE, answer_question
 
 
 ai_api = Blueprint("ai_api", __name__, url_prefix="/api")
+MAX_POST_ID = 2**63 - 1
+DRAFT_TITLE_MAX_LENGTH = 200
+DRAFT_MAX_TAGS = 20
+DRAFT_TAG_MAX_LENGTH = 50
 
 
 def _min_score() -> float:
@@ -46,21 +50,32 @@ def rag_ask():
 
 
 def _read_draft(value) -> dict | None:
-    """draft 를 {title, body, tags} 로 검사해 돌려준다 (잘못되면 None 과 구분하려 예외 대신 ValueError)."""
+    """허용된 초안 필드만 검사해 돌려준다. 잘못된 값은 ValueError를 낸다."""
+    from app.mcp.tools import DRAFT_BODY_MAX_LENGTH
+
     if value is None:
         return None
     if not isinstance(value, dict):
         raise ValueError("초안은 객체여야 합니다")
     draft = {}
-    for key in ("title", "body"):
+    for key, limit in (("title", DRAFT_TITLE_MAX_LENGTH), ("body", DRAFT_BODY_MAX_LENGTH)):
         if key in value and value[key] is not None:
             if not isinstance(value[key], str):
                 raise ValueError(f"초안 {key}은(는) 문자열이어야 합니다")
+            if len(value[key]) > limit:
+                subject = "title은" if key == "title" else "body는"
+                raise ValueError(f"초안 {subject} {limit}자 이하여야 합니다")
             draft[key] = value[key]
     tags = value.get("tags")
     if tags is not None:
-        if not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):
+        if not isinstance(tags, list):
             raise ValueError("초안 tags는 문자열 목록이어야 합니다")
+        if len(tags) > DRAFT_MAX_TAGS:
+            raise ValueError(f"초안 tags는 {DRAFT_MAX_TAGS}개 이하여야 합니다")
+        if not all(isinstance(tag, str) for tag in tags):
+            raise ValueError("초안 tags는 문자열 목록이어야 합니다")
+        if any(len(tag) > DRAFT_TAG_MAX_LENGTH for tag in tags):
+            raise ValueError(f"초안 태그는 각각 {DRAFT_TAG_MAX_LENGTH}자 이하여야 합니다")
         draft["tags"] = tags
     return draft
 
@@ -68,7 +83,7 @@ def _read_draft(value) -> dict | None:
 @ai_api.post("/agent/run")
 def agent_run():
     # app/__init__ 이 이 파일을 먼저 불러오므로 agent · mcp 는 여기서 늦게 불러온다 (순환 import 방지)
-    from app.agent import chat_model, run
+    from app.agent import run
     from app.mcp.registry import context_from_app
 
     data = read_json_object()
@@ -89,11 +104,7 @@ def agent_run():
         return {"error": "점검할 초안 본문이 필요합니다"}, 400
 
     post_id = data.get("post_id")
-    if post_id is not None and (type(post_id) is not int or post_id < 1):
-        return {"error": "post_id는 1 이상의 정수여야 합니다"}, 400
+    if post_id is not None and (type(post_id) is not int or not 1 <= post_id <= MAX_POST_ID):
+        return {"error": f"post_id는 1부터 {MAX_POST_ID}까지의 정수여야 합니다"}, 400
 
-    try:
-        model = chat_model.make_chat_model()
-    except Exception:
-        model = None
-    return run.run_request(data["request"], draft, mode, post_id, context_from_app(current_app), model=model)
+    return run.run_request(data["request"], draft, mode, post_id, context_from_app(current_app))

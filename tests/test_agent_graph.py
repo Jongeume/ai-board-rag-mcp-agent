@@ -7,7 +7,9 @@ import pytest
 from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.graph.state import CompiledStateGraph
 
+from app import llm
 from app.agent.graph import build_graph, run_graph
+from app.mcp import registry
 from app.mcp.registry import context_from_app
 from app.rag.ask import answer_question
 from scripts import agent_graph
@@ -107,7 +109,7 @@ def test_per_tool_limit_and_tools_used_order(ctx):
         ("get-4", "get_post", {"post_id": 4}),
         ("missing", "unknown_tool", {}),
         ("over-budget", "search_posts", {"keyword": "TCP"}),
-    ))
+    ), intent="rag_qa")
     assert state["tools_used"] == ["get_post", "summarize_thread"]
     assert state["step_count"] == len(state["steps"]) == 6
     assert state["failures"][0] == "get_post: tool 별 상한(3회) 차단: get_post"
@@ -117,6 +119,56 @@ def test_per_tool_limit_and_tools_used_order(ctx):
     assert [message.tool_call_id for message in state["messages"] if isinstance(message, ToolMessage)] == [
         "get-1", "summary", "get-2", "get-3", "get-4", "missing",
     ]
+
+
+@pytest.mark.parametrize(("keywords", "max_steps", "block_reason"), [
+    (["TCP"], 4, "같은 호출 반복 차단: search_posts"),
+    (["DNS", "RAG", "BFS"], 6, "tool 별 상한(3회) 차단: search_posts"),
+])
+def test_compose_fallback_shares_attempt_limits(ctx, monkeypatch, keywords, max_steps, block_reason):
+    searched = []
+
+    def failed_search(inputs, _ctx):
+        searched.append(inputs.keyword)
+        raise llm.LLMError("검색 서버 오류\n재시도 가능")
+
+    spec = registry._TOOLS["search_posts"]
+    monkeypatch.setitem(registry._TOOLS, "search_posts", replace(spec, handler=failed_search))
+    ctx = replace(ctx, index_path=Path(ctx.index_path) / "missing")
+    calls = [("ask", "rag_ask", {"question": "TCP 찾아줘"})]
+    calls.extend((keyword, "search_posts", {"keyword": keyword}) for keyword in keywords)
+    state, _ = run(ctx, tool_calls(*calls), "끝", intent="rag_qa", request="TCP 찾아줘", max_steps=max_steps)
+
+    assert searched == keywords
+    assert state["step_count"] == len(state["steps"]) == max_steps
+    assert state["call_counts"]["search_posts"] == len(keywords)
+    assert state["steps"][-1] == {
+        "n": max_steps, "tool": "search_posts", "args": {"keyword": "TCP"},
+        "ok": False, "source": "rules", "summary": block_reason,
+    }
+    assert tool_result(state["messages"][-1])["error"]["code"] == "blocked"
+    assert state["tools_used"] == []
+    assert state["failures"][-2:] == [
+        f"search_posts: {block_reason}", f"최대 반복({max_steps}회)에 도달해 멈췄습니다",
+    ]
+    footer = state["answer"].splitlines()[-1]
+    assert footer.startswith("실패한 단계: ")
+    assert "검색 서버 오류 재시도 가능" in footer
+    assert state["failures"][-1] in footer
+
+
+@pytest.mark.parametrize("max_steps", [2, 3])
+def test_compose_fallback_respects_max_steps(ctx, max_steps):
+    ctx = replace(ctx, index_path=Path(ctx.index_path) / "missing")
+    state, _ = run(ctx, tool_calls(("ask", "rag_ask", {"question": "TCP 찾아줘"})), "끝",
+                   intent="rag_qa", request="TCP 찾아줘", max_steps=max_steps)
+
+    assert state["step_count"] == len(state["steps"]) == max_steps
+    assert state["tools_used"] == (["search_posts"] if max_steps == 3 else [])
+    entries = read_jsonl(ctx.tool_log_path) if Path(ctx.tool_log_path).exists() else []
+    assert [entry["tool"] for entry in entries] == state["tools_used"]
+    assert state["failures"][-1] == f"최대 반복({max_steps}회)에 도달해 멈췄습니다"
+    assert state["failures"][-1] in state["answer"].splitlines()[-1]
 
 
 def test_failed_mcp_tool_result_is_passed_to_the_next_selection(ctx):

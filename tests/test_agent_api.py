@@ -4,7 +4,7 @@ import pytest
 from langchain_core.messages import AIMessage
 
 from app import llm
-from app.agent import chat_model
+from app.agent import chat_model, run
 from app.db import REPO_ROOT
 from app.rag import embeddings
 from tests.fakes import FakeToolModel, SAMPLE_POSTS, fake_embed, fake_generate_factory, make_index, seed_sample_posts
@@ -65,20 +65,113 @@ def test_agent_run_model_errors_still_200(client, board, monkeypatch):
     assert response.get_json()["failures"]
 
 
-def test_agent_run_without_chat_model_still_200(client, board, monkeypatch):
+@pytest.mark.parametrize(("error", "reason"), [
+    (llm.LLMError("GEMINI_API_KEY가 설정되지 않았습니다"), "GEMINI_API_KEY가 설정되지 않았습니다"),
+    (RuntimeError("채팅 클라이언트 초기화 실패\n서비스 설정 오류"), "채팅 클라이언트 초기화 실패 서비스 설정 오류"),
+])
+def test_agent_run_without_chat_model_still_200(client, board, monkeypatch, error, reason):
+    attempts = []
+
     def broken():
-        raise llm.LLMError("GEMINI_API_KEY가 설정되지 않았습니다")
+        attempts.append(True)
+        raise error
 
     monkeypatch.setattr(chat_model, "make_chat_model", broken)
-    response = post(client, request="프로세스 스레드 글 찾아줘")
+    for request in ("프로세스 스레드 글 찾아줘", "제목과 태그를 추천해줘"):
+        attempts.clear()
+        response = post(client, request=request, draft={"title": "초안", "body": EXAMPLE})
+        assert response.status_code == 200
+        data = response.get_json()
+        assert set(data) == RESULT_KEYS
+        assert len(attempts) == 1
+        assert data["route_source"] == "rules"
+        stages = ["요청 분류 LLM 실패, 규칙으로 분류", "tool 선택 LLM 실패"]
+        if data["intent"] == "writing_help":
+            stages.append("답변 작성 LLM 실패")
+            assert data["result"]["improved_title"] == "초안"
+        footer = data["answer"].splitlines()[-1]
+        assert footer.startswith("실패한 단계: ")
+        for stage in stages:
+            assert f"{stage}: {reason}" in footer
+        if isinstance(error, RuntimeError):
+            assert "GEMINI_API_KEY" not in footer
+
+
+def test_agent_run_reports_invalid_tool_call_and_recovers(client, board, monkeypatch):
+    invalid = AIMessage(content="", invalid_tool_calls=[
+        {"id": "broken", "name": "summarize_thread", "args": "{", "error": "JSON 구문 오류\n닫는 괄호 누락"},
+    ])
+    use_model(monkeypatch, FakeToolModel(messages=iter([{"intent": "thread_summary"}, invalid, "끝"])))
+
+    response = post(client, request="댓글 흐름을 정리해줘", post_id=1)
     assert response.status_code == 200
-    assert set(response.get_json()) == RESULT_KEYS
+    data = response.get_json()
+    assert data["result"] == {"post": SAMPLE_POSTS[0], "summary": "가짜 답변"}
+    assert all(step["source"] == "rules" for step in data["steps"])
+    failure, = data["failures"]
+    assert "summarize_thread" in failure
+    assert "JSON 구문 오류" in failure and "닫는 괄호 누락" in failure
+    assert "JSON 구문 오류 닫는 괄호 누락" in data["answer"].splitlines()[-1]
+
+
+@pytest.mark.parametrize("post_id", [-(2**63), 0, 2**63, 2**64])
+def test_agent_run_rejects_ids_outside_positive_sqlite_range(client, monkeypatch, post_id):
+    use_model(monkeypatch, FakeToolModel(messages=iter([])))
+    monkeypatch.setattr(run, "run_request", lambda *args, **kwargs: {"unexpected": "reached agent"})
+    response = post(client, request="댓글을 요약해줘", post_id=post_id)
+    assert response.status_code == 400
+    assert response.get_json() == {"error": "post_id는 1부터 9223372036854775807까지의 정수여야 합니다"}
+
+
+@pytest.mark.parametrize("post_id", [1, 2**63 - 1])
+def test_agent_run_accepts_sqlite_id_edges(client, board, monkeypatch, post_id):
+    use_model(monkeypatch, FakeToolModel(messages=iter([{"intent": "thread_summary", "post_id": 2}, "끝", "끝"])))
+    response = post(client, request="댓글을 요약해줘", post_id=post_id)
+    assert response.status_code == 200
+    data = response.get_json()
+    assert [step["args"] for step in data["steps"]] == [{"post_id": post_id}] * 2
+    assert [step["ok"] for step in data["steps"]] == [post_id == 1] * 2
+    if post_id != 1:
+        assert data["failures"] == [
+            "get_post: 게시글을 찾을 수 없습니다", "summarize_thread: 게시글을 찾을 수 없습니다",
+        ]
+
+
+@pytest.mark.parametrize(("draft", "error"), [
+    ({"body": "가" * 5001}, "초안 body는 5000자 이하여야 합니다"),
+    ({"title": "가" * 201}, "초안 title은 200자 이하여야 합니다"),
+    ({"tags": ["가"] * 21}, "초안 tags는 20개 이하여야 합니다"),
+    ({"tags": ["가" * 51]}, "초안 태그는 각각 50자 이하여야 합니다"),
+])
+def test_agent_run_rejects_draft_over_limits(client, monkeypatch, draft, error):
+    use_model(monkeypatch, FakeToolModel(messages=iter([])))
+    monkeypatch.setattr(run, "run_request", lambda *args, **kwargs: {"unexpected": "reached agent"})
+    response = post(client, request="제목과 태그를 추천해줘", draft=draft)
+    assert response.status_code == 400
+    assert response.get_json() == {"error": error}
+
+
+def test_agent_run_accepts_draft_at_limits_and_omits_unknown_fields(client, board, monkeypatch):
+    model = FakeToolModel(messages=iter([
+        {"intent": "writing_help"}, "끝", "끝", {"improved_title": "추천 제목", "message": "추천합니다."},
+    ]))
+    use_model(monkeypatch, model)
+    draft = {"title": "제" * 200, "body": "본" * 5000, "tags": ["태" * 50] * 20}
+    response = post(client, request="제목과 태그를 추천해줘", draft={**draft, "unknown": "OVERSIZE" * 10000})
+    assert response.status_code == 200
+    messages = model.calls[1]["input"]
+    assert "OVERSIZE" not in messages[0].content
+    assert draft["body"] in messages[0].content
+    step, = response.get_json()["steps"]
+    assert (step["tool"], step["ok"], step["args"]) == (
+        "suggest_tags", True, {"title": draft["title"], "body": draft["body"]},
+    )
 
 
 def test_agent_run_check_example(client, board, monkeypatch):
     model = FakeToolModel(messages=iter([
         tool_calls(("dup", "detect_duplicate", {"body": EXAMPLE}), ("tag", "suggest_tags", {"body": EXAMPLE})),
-        "끝", {"improved_title": "문맥 교환 비용이 헷갈립니다", "message": "비슷한 글이 있습니다."},
+        "끝", "끝", {"improved_title": "문맥 교환 비용이 헷갈립니다", "message": "비슷한 글이 있습니다."},
     ]))
     use_model(monkeypatch, model)
     response = post(client, request="이 초안을 점검해줘", mode="check", draft={"title": "", "body": EXAMPLE, "tags": []})
@@ -88,8 +181,16 @@ def test_agent_run_check_example(client, board, monkeypatch):
     result = data["result"]
     for key in ("duplicate", "related_posts", "recommendation", "improved_title", "suggested_tags"):
         assert key in result, key
-    assert data["tools_used"]
-    assert result["related_posts"][0]["post_id"] == 1
+    assert result["improved_title"] == "문맥 교환 비용이 헷갈립니다"
+    assert data["answer"].startswith("비슷한 글이 있습니다.")
+    assert data["failures"] == []
+    assert result["duplicate"]["level"] in {"medium", "high"}
+    assert "운영체제" in result["suggested_tags"]
+    assert data["tools_used"] == ["detect_duplicate", "suggest_tags", "get_post"]
+    assert all(step["ok"] for step in data["steps"])
+    assert (data["steps"][-1]["tool"], data["steps"][-1]["args"]) == ("get_post", {"post_id": 1})
+    top = result["related_posts"][0]
+    assert (top["post_id"], top["title"], top["comment_count"]) == (1, SAMPLE_POSTS[0]["title"], 1)
 
 
 def test_agent_run_writes_no_logs_in_repo(client, board, monkeypatch, app):

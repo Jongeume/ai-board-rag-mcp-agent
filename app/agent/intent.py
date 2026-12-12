@@ -4,7 +4,7 @@ from typing import Annotated
 from langchain_core.language_models import BaseChatModel
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.agent.state import AgentState, Draft, Intent, RouteIntent
+from app.agent.state import AgentState, Draft, Intent, NO_CHAT_MODEL, RouteIntent
 
 
 class RouteDecision(BaseModel):
@@ -73,7 +73,7 @@ def route(state: AgentState, model: BaseChatModel | None) -> AgentState:
     if mode == "check" and _has_draft_body(draft):
         return {**classify_rules(request, draft, mode, post_id), "route_source": "mode"}
 
-    reason = "GEMINI_API_KEY가 설정되지 않았습니다"
+    reason = state.get("model_error", NO_CHAT_MODEL)
     if model is not None:
         prompt = (
             "게시판 요청의 유형을 하나 고르고, 요청에 대상 글 번호가 있으면 추출하세요.\n"

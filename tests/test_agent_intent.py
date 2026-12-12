@@ -113,7 +113,7 @@ def test_route_falls_back_to_rules(response):
     if isinstance(response, RuntimeError):
         assert failure == prefix + "라우터 오류"
     elif response is None:
-        assert failure == prefix + "GEMINI_API_KEY가 설정되지 않았습니다"
+        assert failure == prefix + "채팅 모델을 사용할 수 없습니다"
     else:
         assert failure.startswith(prefix + "1 validation error for RouteDecision")
     assert state["failures"] == ["이전 실패"]

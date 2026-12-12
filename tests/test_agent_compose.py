@@ -3,11 +3,12 @@ import json
 from dataclasses import replace
 
 import pytest
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, ToolMessage
 
 from app import llm
 from app.agent import chat_model, run
 from app.agent.graph import run_graph
+from app.mcp import registry
 from app.mcp.registry import context_from_app
 from app.rag.ask import answer_question
 from tests.fakes import FakeToolModel, SAMPLE_POSTS, fake_embed, fake_generate_factory, make_index, seed_sample_posts
@@ -91,7 +92,23 @@ def test_duplicate_check_new_topic_recommends_new_post(ctx):
     )
     result = state["result"]
     assert (result["recommendation"], result["target_post_id"]) == ("new_post", None)
-    assert all(hit["score"] >= ctx.min_score for hit in result["related_posts"])
+    assert result["related_posts"] == []
+
+
+def test_check_draft_omits_populated_candidates_below_min_score(ctx):
+    draft = {"body": "점심 메뉴를 고민한다"}
+    state, _ = run_graph_script(
+        ctx, "끝", "끝", {"improved_title": "점심 메뉴 추천", "message": "새 글로 올려도 됩니다."},
+        mode="check", draft=draft,
+    )
+    duplicate = next(message for message in state["messages"]
+                     if isinstance(message, ToolMessage) and message.name == "detect_duplicate")
+    candidates = json.loads(duplicate.content)["result"]["candidates"]
+    assert candidates and all(hit["score"] < ctx.min_score for hit in candidates)
+    assert state["result"]["related_posts"] == []
+    assert state["result"]["recommendation"] == "new_post"
+    assert state["tools_used"] == ["detect_duplicate", "suggest_tags"]
+    assert [step["tool"] for step in state["steps"]] == state["tools_used"]
 
 
 def test_check_draft_result_has_every_field(ctx):
@@ -133,6 +150,44 @@ def test_thread_summary_with_post_id(ctx):
     assert state["result"] == {"post": SAMPLE_POSTS[0], "summary": "가짜 답변"}
     assert state["answer"].startswith("가짜 답변")
     assert last_line(state["answer"]) == "사용한 tool: get_post, summarize_thread"
+
+
+def test_thread_summary_rejects_wrong_args_and_recovers_with_rules(ctx):
+    state, _ = run_graph_script(
+        ctx, tool_calls(("wrong-get", "get_post", {"post_id": 2}),
+                        ("wrong-sum", "summarize_thread", {"post_id": 2})),
+        "끝", "끝", intent="thread_summary", post_id=1,
+    )
+    assert [(step["tool"], step["ok"], step["source"]) for step in state["steps"]] == [
+        ("get_post", False, "llm"), ("summarize_thread", False, "llm"),
+        ("get_post", True, "rules"), ("summarize_thread", True, "rules"),
+    ]
+    assert state["tools_used"] == ["get_post", "summarize_thread"]
+    assert state["result"] == {"post": SAMPLE_POSTS[0], "summary": "가짜 답변"}
+    assert len(state["failures"]) == 2
+    for failure in state["failures"]:
+        assert "대상 글 번호 1" in failure
+        assert "2" in failure
+        assert failure in last_line(state["answer"])
+
+
+def test_thread_summary_rejects_result_with_wrong_id(ctx, monkeypatch):
+    spec = registry._TOOLS["summarize_thread"]
+    monkeypatch.setitem(registry._TOOLS, "summarize_thread", replace(
+        spec, handler=lambda *_: {"post_id": 2, "title": SAMPLE_POSTS[1]["title"], "summary": "WRONG SUMMARY"},
+    ))
+    state, _ = run_graph_script(
+        ctx, tool_calls(("get", "get_post", {"post_id": 1}), ("sum", "summarize_thread", {"post_id": 1})),
+        "끝", "끝", intent="thread_summary", post_id=1,
+    )
+    assert state["result"] == {"post": SAMPLE_POSTS[0], "summary": None}
+    assert state["tools_used"] == ["get_post"]
+    assert "WRONG SUMMARY" not in state["answer"]
+    assert state["steps"][1]["ok"] is False
+    assert "대상 글 번호 1" in state["steps"][1]["summary"]
+    assert "2" in state["steps"][1]["summary"]
+    assert state["steps"][2]["source"] == "rules"
+    assert state["steps"][2]["summary"] == "같은 호출 반복 차단: summarize_thread"
 
 
 def test_thread_summary_without_post_id_lists_candidates(ctx):

@@ -15,7 +15,7 @@ from langgraph.graph import END, START, StateGraph
 from app import _AI_DEFAULTS, db, llm, repo
 from app.agent import compose as composer
 from app.agent.intent import extract_keyword, route
-from app.agent.state import AgentState, Draft
+from app.agent.state import AgentState, Draft, NO_CHAT_MODEL
 from app.mcp.client import open_session
 from app.mcp.registry import ToolContext
 from app.rag import ask, store
@@ -108,6 +108,10 @@ def _error(code, message):
     return {"ok": False, "error": {"code": code, "message": message}}
 
 
+def _wrong_target(target, actual):
+    return _error("target_mismatch", f"대상 글 번호 {target}와 일치하지 않습니다 (실제: {actual})")
+
+
 async def _tool_response(by_name, call):
     name = call["name"]
     if name not in by_name:
@@ -148,7 +152,7 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=6, *, checkpointer=Non
         if not continuing:
             try:
                 if model is None:
-                    raise llm.LLMError("GEMINI_API_KEY가 설정되지 않았습니다")
+                    raise llm.LLMError(state.get("model_error", NO_CHAT_MODEL))
                 required = ", ".join(_required(state))
                 draft_instructions = ""
                 if state["intent"] == "check_draft":
@@ -163,6 +167,10 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=6, *, checkpointer=Non
                     f"초안: {json.dumps(state.get('draft'), ensure_ascii=False)}"
                 ))
                 selection = await model.bind_tools(tools).ainvoke([prompt, *state["messages"]])
+                for invalid in selection.invalid_tool_calls:
+                    name = invalid.get("name") or "이름 없음"
+                    reason = invalid.get("error") or "tool 호출 인자를 해석할 수 없습니다"
+                    failures.append(f"tool 선택 LLM 실패 ({name}): {reason}")
             except Exception as exc:
                 failures.append(f"tool 선택 LLM 실패: {str(exc) or type(exc).__name__}")
 
@@ -180,15 +188,15 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=6, *, checkpointer=Non
 
         remaining = max_steps - state["step_count"]
         calls = [{**call, "id": call["id"] or uuid4().hex} for call in selection.tool_calls[:remaining]]
-        selection = selection.model_copy(update={"tool_calls": calls})
+        selection = selection.model_copy(update={"tool_calls": calls, "invalid_tool_calls": []})
         _log(state, "select_tool", source=source, tools=[call["name"] for call in calls])
         return {"messages": [selection], "failures": failures, "supplemented": supplemented}
 
-    async def run_tools(state):
-        calls = state["messages"][-1].tool_calls
+    async def execute_calls(state, calls):
         seen = state["seen_calls"].copy()
         counts = state["call_counts"].copy()
         messages = []
+        target = state.get("post_id") if state["intent"] == "thread_summary" else None
         for call in calls:
             name, args = call["name"], call["args"]
             signature = (name, json.dumps(args, sort_keys=True, ensure_ascii=False))
@@ -199,7 +207,18 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=6, *, checkpointer=Non
             else:
                 seen.add(signature)
                 counts[name] = counts.get(name, 0) + 1
-                response = await _tool_response(by_name, call)
+                checks_target = target is not None and name in ("get_post", "summarize_thread")
+                requested = args.get("post_id")
+                if checks_target and (type(requested) is not int or requested != target):
+                    response = _wrong_target(target, requested)
+                else:
+                    response = await _tool_response(by_name, call)
+                    if checks_target and response["ok"]:
+                        result = response["result"]
+                        key = "id" if name == "get_post" else "post_id"
+                        actual = result.get(key) if isinstance(result, dict) else None
+                        if type(actual) is not int or actual != target:
+                            response = _wrong_target(target, actual)
             messages.append(ToolMessage(
                 content=json.dumps(response, ensure_ascii=False), name=name, tool_call_id=call["id"],
                 status="success" if response["ok"] else "error",
@@ -210,14 +229,14 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=6, *, checkpointer=Non
             "step_count": state["step_count"] + len(calls),
         }
 
-    def check_result(state):
-        messages = state["messages"]
-        selection_index = next(i for i in range(len(messages) - 1, -1, -1) if isinstance(messages[i], AIMessage))
-        selection = messages[selection_index]
+    async def run_tools(state):
+        return await execute_calls(state, state["messages"][-1].tool_calls)
+
+    def record_results(state, selection, messages, step_count):
         source = selection.additional_kwargs.get("source", "llm")
         steps, failures = [], []
         tools_used = state["tools_used"].copy()
-        for call, message in zip(selection.tool_calls, messages[selection_index + 1:], strict=True):
+        for call, message in zip(selection.tool_calls, messages, strict=True):
             response = json.loads(message.content)
             name, ok = call["name"], response["ok"]
             summary = "성공" if ok else response["error"]["message"]
@@ -229,10 +248,15 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=6, *, checkpointer=Non
                 failures.append(f"{name}: {summary}")
             elif name not in tools_used:
                 tools_used.append(name)
-        if state["step_count"] >= max_steps:
+        if step_count >= max_steps:
             failures.append(f"최대 반복({max_steps}회)에 도달해 멈췄습니다")
-        _log(state, "check_result", step_count=state["step_count"])
+        _log(state, "check_result", step_count=step_count)
         return {"steps": steps, "failures": failures, "tools_used": tools_used}
+
+    def check_result(state):
+        messages = state["messages"]
+        index = next(i for i in range(len(messages) - 1, -1, -1) if isinstance(messages[i], AIMessage))
+        return record_results(state, messages[index], messages[index + 1:], state["step_count"])
 
     async def compose(state):
         update = {}
@@ -243,22 +267,10 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=6, *, checkpointer=Non
                 update["failures"] = ["검색에 사용할 핵심어가 없습니다"]
             else:
                 call = {"name": "search_posts", "args": {"keyword": keyword}, "id": f"rules-{uuid4().hex}"}
-                response = await _tool_response(by_name, call)
-                ok = response["ok"]
-                summary = "성공" if ok else response["error"]["message"]
-                message = ToolMessage(
-                    content=json.dumps(response, ensure_ascii=False), name="search_posts",
-                    tool_call_id=call["id"], status="success" if ok else "error",
-                )
-                update["messages"] = [message]
-                update["step_count"] = state["step_count"] + 1
-                update["steps"] = [{
-                    "n": len(state["steps"]) + 1, "tool": "search_posts", "args": call["args"],
-                    "ok": ok, "summary": summary, "source": "rules",
-                }]
-                update["failures"] = [] if ok else [f"search_posts: {summary}"]
-                if ok:
-                    update["tools_used"] = [*state["tools_used"], "search_posts"]
+                selection = AIMessage(content="", additional_kwargs={"source": "rules"}, tool_calls=[call])
+                update = await execute_calls(state, selection.tool_calls)
+                update.update(record_results(state, selection, update["messages"], update["step_count"]))
+                update["messages"] = [selection, *update["messages"]]
         merged = {**state, **update}
         merged["messages"] = [*state["messages"], *update.get("messages", [])]
         merged["failures"] = [*state["failures"], *update.get("failures", [])]
@@ -293,7 +305,7 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=6, *, checkpointer=Non
 
 async def run_graph(
     request: str, draft: Draft | None, mode: str | None, post_id: int | None,
-    ctx: ToolContext, model, max_steps=6,
+    ctx: ToolContext, model, max_steps=6, *, model_error=NO_CHAT_MODEL,
 ) -> AgentState:
     @tool
     def rag_ask(question: str) -> str:
@@ -305,7 +317,7 @@ async def run_graph(
         "run_id": uuid4().hex, "request": request, "draft": draft, "mode": mode, "post_id": post_id,
         "messages": [HumanMessage(content=request)], "steps": [], "tools_used": [], "failures": [],
         "call_counts": {}, "seen_calls": set(), "step_count": 0, "supplemented": False,
-        "result": {}, "answer": "",
+        "result": {}, "answer": "", "model_error": model_error,
     }
     config = {"configurable": {"thread_id": state["run_id"]}, "recursion_limit": 4 * max_steps + 10}
     async with open_session(ctx, caller="agent") as session:

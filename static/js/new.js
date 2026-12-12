@@ -64,6 +64,8 @@ function showCheck(data) {
     : "제안 : 새 글로 올려도 됩니다";
   checkTitle.textContent = result.improved_title ?? "";
   checkTags.textContent = (result.suggested_tags ?? []).join(", ");
+  applyTitleButton.disabled = !checkTitle.textContent;
+  applyTagsButton.disabled = !checkTags.textContent;
   checkTools.textContent = `사용한 tool : ${data.tools_used.join(", ") || "없음"}`;
   checkFailures.textContent = data.failures.length ? `실패한 단계 : ${data.failures.join(" / ")}` : "";
   checkPanel.hidden = false;
@@ -71,8 +73,12 @@ function showCheck(data) {
 
 checkButton.addEventListener("click", async () => {
   checkButton.disabled = true;
-  checkError.textContent = "";
-  checkPanel.hidden = false;
+  for (const item of [checkError, checkDuplicate, checkRelated, checkRecommendation, checkTitle, checkTags, checkTools, checkFailures]) {
+    item.textContent = "";
+  }
+  applyTitleButton.disabled = true;
+  applyTagsButton.disabled = true;
+  checkPanel.hidden = true;
   try {
     const data = await fetchJSON("/api/agent/run", {
       method: "POST",
@@ -82,6 +88,7 @@ checkButton.addEventListener("click", async () => {
     showCheck(data);
   } catch (error) {
     checkError.textContent = error.message;
+    checkPanel.hidden = false;
   } finally {
     checkButton.disabled = false;
   }

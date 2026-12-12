@@ -15,6 +15,9 @@ if TYPE_CHECKING:
     from .registry import ToolContext
 
 
+DRAFT_BODY_MAX_LENGTH = 5000
+
+
 class SearchPostsInput(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -53,7 +56,7 @@ class _DraftInput(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     title: str | None = None
-    body: str = Field(max_length=5000)
+    body: str = Field(max_length=DRAFT_BODY_MAX_LENGTH)
 
     @property
     def text(self) -> str:

@@ -4,6 +4,7 @@ from langchain_core.messages import ToolMessage
 from pydantic import BaseModel, ConfigDict
 
 from app import llm
+from app.agent.state import NO_CHAT_MODEL
 
 
 class ComposeOut(BaseModel):
@@ -79,7 +80,7 @@ def _candidate_lines(candidates):
 def _footer(tools_used, failures):
     lines = ["사용한 tool: " + (", ".join(tools_used) or "없음")]
     if failures:
-        lines.append("실패한 단계: " + "; ".join(failures))
+        lines.append("실패한 단계: " + "; ".join(" ".join(failure.split()) for failure in failures))
     return "\n".join(lines)
 
 
@@ -92,7 +93,7 @@ def _write_with_llm(state, model, facts, fallback_message, new_failures):
     """ComposeOut 구조화 출력을 1번 부르고, 실패하면 대체 제목 · 규칙 문장을 쓴다."""
     try:
         if model is None:
-            raise llm.LLMError("GEMINI_API_KEY가 설정되지 않았습니다")
+            raise llm.LLMError(state.get("model_error", NO_CHAT_MODEL))
         prompt = (
             "게시판 도우미의 점검 결과를 보고 개선된 글 제목(improved_title)과 "
             "사용자에게 보여줄 짧은 안내문(message)을 한국어로 쓰세요.\n"
