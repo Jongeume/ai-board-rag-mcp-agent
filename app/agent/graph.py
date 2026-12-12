@@ -192,7 +192,8 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=6, *, checkpointer=Non
                         kept.append(call)
                 # 걸러낸 호출만 빼고 Gemini thought signature 같은 메타데이터는 지킨다.
                 selection = selection.model_copy(update={"tool_calls": kept})
-                if any(map(_out_of_int64, (selection.content, selection.additional_kwargs, selection.response_metadata))):
+                # 필드를 손으로 고르지 않고 메시지 전체(content · kwargs · metadata · usage)를 본다.
+                if _out_of_int64(selection.model_dump()):
                     failures.append("tool 선택 LLM 실패: 응답에 64비트 정수 범위를 벗어난 값이 있어 메타데이터를 버렸습니다")
                     selection = AIMessage(content="", tool_calls=kept)
             except Exception as exc:

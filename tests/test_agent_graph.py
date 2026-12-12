@@ -307,6 +307,8 @@ def test_selection_keeps_llm_message_metadata(ctx):
 @pytest.mark.parametrize("extra", [
     {"content": [{"type": "text", "text": "x", "n": 2**64}]},
     {"content": "", "additional_kwargs": {"n": 2**64}},
+    {"content": "", "response_metadata": {"n": 2**64}},
+    {"content": "", "usage_metadata": {"input_tokens": 2**64, "output_tokens": 1, "total_tokens": 2**64}},
 ])
 def test_selection_with_huge_int_outside_tool_args_does_not_crash(ctx, extra):
     selection = AIMessage(**extra, tool_calls=[{"id": "ok", "name": "get_post", "args": {"post_id": 1}}])
