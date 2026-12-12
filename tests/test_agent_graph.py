@@ -1,0 +1,233 @@
+import asyncio
+import json
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+from langchain_core.messages import AIMessage, ToolMessage
+from langgraph.graph.state import CompiledStateGraph
+
+from app.agent.graph import build_graph, run_graph
+from app.mcp.registry import context_from_app
+from app.rag.ask import answer_question
+from scripts import agent_graph
+from tests.fakes import FakeToolModel, SAMPLE_POSTS, fake_embed, fake_generate_factory, make_index, seed_sample_posts
+
+
+@pytest.fixture
+def ctx(app):
+    ctx = replace(context_from_app(app), embed=fake_embed, generate=fake_generate_factory("가짜 답변"))
+    seed_sample_posts(ctx.db_path)
+    make_index(SAMPLE_POSTS, ctx.index_path)
+    with app.app_context():
+        yield ctx
+
+
+def tool_calls(*calls):
+    return AIMessage(content="", tool_calls=[
+        {"id": call_id, "name": name, "args": args} for call_id, name, args in calls
+    ])
+
+
+def run(ctx, *responses, intent="thread_summary", request="게시판 요청", draft=None, mode=None, **kwargs):
+    decisions = [] if mode == "check" else [{"intent": intent}]
+    model = FakeToolModel(messages=iter([*decisions, *responses]))
+    state = asyncio.run(run_graph(request, draft, mode, None, ctx, model, **kwargs))
+    return state, model
+
+
+def read_jsonl(path):
+    return [json.loads(line) for line in Path(path).read_text(encoding="utf-8").splitlines()]
+
+
+def tool_result(message):
+    assert isinstance(message, ToolMessage)
+    return json.loads(message.text)
+
+
+def test_graph_shape_and_mermaid(ctx, capsys):
+    diagram = build_graph([], None, ctx).get_graph()
+    assert set(diagram.nodes) == {
+        "__start__", "classify", "select_tool", "run_tools", "check_result", "compose", "__end__",
+    }
+    assert {(edge.source, edge.target, edge.conditional) for edge in diagram.edges} == {
+        ("__start__", "classify", False),
+        ("classify", "select_tool", False),
+        ("select_tool", "run_tools", True),
+        ("select_tool", "compose", True),
+        ("run_tools", "check_result", False),
+        ("check_result", "select_tool", True),
+        ("check_result", "compose", True),
+        ("compose", "__end__", False),
+    }
+    agent_graph.main()
+    mermaid = capsys.readouterr().out.strip()
+    assert mermaid == diagram.draw_mermaid().strip()
+    assert {edge.data for edge in diagram.edges if edge.conditional} == {
+        "tool 호출 있음", "tool 호출 없음", "max_steps 도달", "계속",
+    }
+
+
+def test_get_post_runs_over_mcp(ctx):
+    state, model = run(ctx, tool_calls(("get-1", "get_post", {"post_id": 1})), "끝", request="요약해줘")
+    assert state["tools_used"] == ["get_post"]
+    assert state["step_count"] == len(state["steps"]) == 1
+    assert len(model.calls) == 3
+    entry, = read_jsonl(ctx.tool_log_path)
+    assert (entry["caller"], entry["tool"], entry["ok"]) == ("agent", "get_post", True)
+    message = model.calls[2]["input"][-1]
+    assert tool_result(message) == {"ok": True, "result": SAMPLE_POSTS[0]}
+    assert message.tool_call_id == "get-1"
+
+
+def test_repeat_calls_are_blocked_and_count_toward_six_steps(ctx):
+    responses = [tool_calls((f"get-{i}", "get_post", {"post_id": 1})) for i in range(8)]
+    state, model = run(ctx, *responses)
+    assert len(model.calls) == 7  # Router and six selection turns.
+    assert state["step_count"] == 6
+    assert [step["n"] for step in state["steps"]] == list(range(1, 7))
+    assert [step["ok"] for step in state["steps"]] == [True, False, False, False, False, False]
+    assert state["tools_used"] == ["get_post"]
+    assert state["failures"] == ["get_post: 같은 호출 반복 차단: get_post"] * 5 + [
+        "최대 반복(6회)에 도달해 멈췄습니다",
+    ]
+    assert len(read_jsonl(ctx.tool_log_path)) == 1
+    assert tool_result(state["messages"][-1]) == {
+        "ok": False, "error": {"code": "blocked", "message": "같은 호출 반복 차단: get_post"},
+    }
+
+
+def test_per_tool_limit_and_tools_used_order(ctx):
+    state, _ = run(ctx, tool_calls(
+        ("get-1", "get_post", {"post_id": 1}),
+        ("summary", "summarize_thread", {"post_id": 1}),
+        ("get-2", "get_post", {"post_id": 2}),
+        ("get-3", "get_post", {"post_id": 3}),
+        ("get-4", "get_post", {"post_id": 4}),
+        ("missing", "unknown_tool", {}),
+        ("over-budget", "search_posts", {"keyword": "TCP"}),
+    ))
+    assert state["tools_used"] == ["get_post", "summarize_thread"]
+    assert state["step_count"] == len(state["steps"]) == 6
+    assert state["failures"][0] == "get_post: tool 별 상한(3회) 차단: get_post"
+    assert [entry["tool"] for entry in read_jsonl(ctx.tool_log_path)] == [
+        "get_post", "summarize_thread", "get_post", "get_post",
+    ]
+    assert [message.tool_call_id for message in state["messages"] if isinstance(message, ToolMessage)] == [
+        "get-1", "summary", "get-2", "get-3", "get-4", "missing",
+    ]
+
+
+def test_failed_mcp_tool_result_is_passed_to_the_next_selection(ctx):
+    state, model = run(
+        ctx, tool_calls(("missing", "get_post", {"post_id": 999})), "끝",
+        intent="thread_summary", request="요약해줘",
+    )
+    assert state["failures"][0] == "get_post: 게시글을 찾을 수 없습니다"
+    assert state["tools_used"] == []
+    message = model.calls[2]["input"][-1]
+    assert tool_result(message) == {
+        "ok": False, "error": {"code": "not_found", "message": "게시글을 찾을 수 없습니다"},
+    }
+    assert message.tool_call_id == "missing"
+    assert message.status == "error"
+
+
+@pytest.mark.parametrize("first_response", ["끝", RuntimeError("가짜 모델 오류")])
+def test_rules_supplement_writing_help(ctx, first_response):
+    draft = {"title": SAMPLE_POSTS[1]["title"], "body": SAMPLE_POSTS[1]["body"]}
+    state, _ = run(
+        ctx, first_response, RuntimeError("그다음 모델 오류"), intent="writing_help", draft=draft,
+    )
+    assert state["tools_used"] == ["suggest_tags"]
+    step, = state["steps"]
+    assert step["source"] == "rules"
+    assert step["args"] == draft
+    expected = ["tool 선택 LLM 실패: 그다음 모델 오류"]
+    if isinstance(first_response, RuntimeError):
+        expected.insert(0, "tool 선택 LLM 실패: 가짜 모델 오류")
+    assert state["failures"] == expected
+
+
+def test_unsuccessful_rules_supplement_is_attempted_once(ctx, tmp_path):
+    ctx = replace(ctx, index_path=tmp_path / "missing")
+    state, _ = run(ctx, "끝", "역시 끝", intent="writing_help")
+    step, = state["steps"]
+    assert (step["tool"], step["source"], step["ok"]) == ("suggest_tags", "rules", False)
+    assert state["supplemented"] is True
+
+
+@pytest.mark.parametrize("min_score", [0.0, 0.55])
+def test_check_draft_supplements_related_posts_and_tags(ctx, min_score):
+    ctx = replace(ctx, min_score=min_score)
+    state, _ = run(ctx, "끝", mode="check", draft={"body": SAMPLE_POSTS[0]["body"]})
+    assert state["tools_used"] == ["detect_duplicate", "get_post", "suggest_tags"]
+    messages = [message for message in state["messages"] if isinstance(message, ToolMessage)]
+    candidates = tool_result(messages[0])["result"]["candidates"]
+    expected_ids = [hit["post_id"] for hit in candidates if hit["score"] >= min_score][:2]
+    assert len(expected_ids) == (2 if min_score == 0 else 1)
+    assert [step["args"]["post_id"] for step in state["steps"] if step["tool"] == "get_post"] == expected_ids
+    assert all(step["source"] == "rules" and step["ok"] for step in state["steps"])
+
+
+def test_rag_ask_returns_answer_question_json(ctx):
+    question = SAMPLE_POSTS[0]["body"]
+    state, model = run(ctx, tool_calls(("ask", "rag_ask", {"question": question})), "끝", intent="rag_qa")
+    expected = answer_question(question, ctx.index_path, ctx.embed, ctx.generate, min_score=ctx.min_score)
+    message = model.calls[2]["input"][-1]
+    assert state["tools_used"] == ["rag_ask"]
+    assert tool_result(message) == {"ok": True, "result": expected}
+    assert message.tool_call_id == "ask"
+
+
+def test_check_draft_supplements_required_candidate_after_model_tools(ctx):
+    body = SAMPLE_POSTS[0]["body"]
+    state, model = run(ctx, tool_calls(
+        ("duplicate", "detect_duplicate", {"body": body}),
+        ("unrelated", "get_post", {"post_id": 2}),
+        ("tags", "suggest_tags", {"body": body}),
+    ), "끝", mode="check", draft={"body": body})
+    step = state["steps"][-1]
+    assert (step["tool"], step["args"], step["source"], step["ok"]) == (
+        "get_post", {"post_id": 1}, "rules", True,
+    )
+    assert "get_post로 조회가 필요한 관련 글 번호: [1]" in model.calls[1]["input"][0].content
+
+
+def test_recursion_error_returns_last_state(ctx, app, monkeypatch):
+    ainvoke = CompiledStateGraph.ainvoke
+
+    async def low_limit(graph, state, config, **kwargs):
+        assert config["recursion_limit"] == 4 * 6 + 10
+        return await ainvoke(graph, state, {**config, "recursion_limit": 4}, **kwargs)
+
+    monkeypatch.setattr(CompiledStateGraph, "ainvoke", low_limit)
+    state, _ = run(ctx, tool_calls(("get", "get_post", {"post_id": 1})))
+    assert state["intent"] == "thread_summary"
+    assert state["step_count"] == 1
+    assert state["tools_used"] == ["get_post"]
+    assert state["failures"] == ["그래프 반복 상한 초과"]
+    entry = read_jsonl(app.config["AGENT_LOG_PATH"])[-1]
+    assert (entry["run_id"], entry["kind"], entry["failures"]) == (state["run_id"], "final", state["failures"])
+
+
+def test_agent_log_has_one_line_per_node_and_final(ctx, app):
+    request = "요청" * 250
+    draft = {"body": "문" * 5000}
+    state, _ = run(ctx, "끝", intent="writing_help", request=request, draft=draft)
+    entries = read_jsonl(app.config["AGENT_LOG_PATH"])
+    assert [entry["node"] for entry in entries[:-1]] == [
+        "classify", "select_tool", "run_tools", "check_result", "select_tool", "compose",
+    ]
+    assert [entry["kind"] for entry in entries].count("final") == 1
+    assert all(entry["run_id"] == state["run_id"] and entry["ts"] for entry in entries)
+    requests = [entry["request"] for entry in entries if "request" in entry]
+    args = [entry["args"] for entry in entries if "args" in entry]
+    assert requests and all(value == request[:200] for value in requests)
+    assert args and all(len(value) <= 200 for value in args)
+    assert len(read_jsonl(ctx.tool_log_path)[0]["args"]) == 200
+    final = entries[-1]
+    assert final["kind"] == "final"
+    assert {key: final[key] for key in ("intent", "route_source", "tools_used", "failures", "step_count")} == {
+        key: state[key] for key in ("intent", "route_source", "tools_used", "failures", "step_count")
+    }

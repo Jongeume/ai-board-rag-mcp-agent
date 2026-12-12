@@ -1,0 +1,291 @@
+import json
+import logging
+import os
+from pathlib import Path
+from uuid import uuid4
+
+from flask import current_app, has_app_context
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.tools import tool
+from langchain_mcp_adapters.tools import load_mcp_tools
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.errors import GraphRecursionError
+from langgraph.graph import END, START, StateGraph
+
+from app import _AI_DEFAULTS, db, llm, repo
+from app.agent.intent import extract_keyword, route
+from app.agent.state import AgentState, Draft
+from app.mcp.client import open_session
+from app.mcp.registry import ToolContext
+from app.rag import ask, store
+
+
+logger = logging.getLogger(__name__)
+TOOL_LIMIT = 3
+REQUIRED = {
+    "rag_qa": ("rag_ask",),
+    "duplicate_check": ("detect_duplicate",),
+    "writing_help": ("suggest_tags",),
+    "thread_summary": ("get_post", "summarize_thread"),
+    "check_draft": ("detect_duplicate", "suggest_tags"),
+}
+
+
+def _log(state, node, kind="node", **fields):
+    key = "AGENT_LOG_PATH"
+    configured = current_app.config.get(key) if has_app_context() else os.getenv(key)
+    path = Path(db.resolve_repo_path(str(configured or "").strip() or _AI_DEFAULTS[key]))
+    entry = {"run_id": state["run_id"], "ts": repo.now_iso(), "node": node, "kind": kind, **fields}
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as log:
+            log.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except OSError:
+        logger.exception("Agent 실행 로그를 저장하지 못했습니다")
+
+
+def _log_final(state, node):
+    _log(
+        state, node, kind="final", intent=state.get("intent"), route_source=state.get("route_source"),
+        tools_used=state["tools_used"], failures=state["failures"], step_count=state["step_count"],
+    )
+
+
+def _required(state):
+    if state["intent"] == "thread_summary" and state.get("post_id") is None:
+        return ("search_posts",)
+    return REQUIRED[state["intent"]]
+
+
+def _related_ids(state, min_score):
+    for message in reversed(state["messages"]):
+        if isinstance(message, ToolMessage) and message.name == "detect_duplicate":
+            payload = json.loads(message.content)
+            if payload["ok"]:
+                candidates = payload["result"]["candidates"]
+                return [hit["post_id"] for hit in candidates if hit["score"] >= min_score][:2]
+    return []
+
+
+def _rule_calls(state, ctx, continuing):
+    required = _required(state)
+    successful = state["tools_used"]
+    draft = state.get("draft") or {}
+    body = draft.get("body") or ""
+    draft_args = {"body": body if body.strip() else state["request"]}
+    if draft.get("title"):
+        draft_args["title"] = draft["title"]
+
+    if state["intent"] == "check_draft" and "detect_duplicate" not in successful and not continuing:
+        # Candidate IDs become available after this part of the rule pass.
+        return [("detect_duplicate", draft_args)], []
+
+    candidate_ids = _related_ids(state, ctx.min_score) if state["intent"] == "check_draft" else []
+    fetched_ids = {step["args"]["post_id"] for step in state["steps"] if step["tool"] == "get_post" and step["ok"]}
+    calls = [("get_post", {"post_id": post_id}) for post_id in candidate_ids if post_id not in fetched_ids]
+    failures = []
+    for name in required:
+        if name in successful or (continuing and name == "detect_duplicate"):
+            continue
+        if name == "search_posts":
+            keyword = extract_keyword(state["request"])
+            if keyword is None:
+                failures.append("검색에 사용할 핵심어가 없습니다")
+                continue
+            args = {"keyword": keyword}
+        elif name == "rag_ask":
+            args = {"question": state["request"]}
+        elif name in ("get_post", "summarize_thread"):
+            args = {"post_id": state["post_id"]}
+        else:
+            args = draft_args
+        calls.append((name, args))
+    return calls, failures
+
+
+def _error(code, message):
+    return {"ok": False, "error": {"code": code, "message": message}}
+
+
+async def _tool_response(by_name, call):
+    name = call["name"]
+    if name not in by_name:
+        return _error("unknown_tool", f"알 수 없는 도구입니다: {name}")
+    try:
+        message = await by_name[name].ainvoke({**call, "type": "tool_call"})
+        response = json.loads(message.text)
+        if response["ok"] is True and "result" in response:
+            return response
+        if response["ok"] is False and isinstance(response["error"]["message"], str):
+            return response
+        raise ValueError("tool 결과 형식이 올바르지 않습니다")
+    except (llm.LLMError, store.IndexMissingError, store.IndexMismatchError) as exc:
+        return _error("upstream_error", str(exc))
+    except Exception as exc:
+        return _error("internal_error", str(exc) or type(exc).__name__)
+
+
+def build_graph(tools, model, ctx: ToolContext, max_steps=6, *, checkpointer=None):
+    by_name = {item.name: item for item in tools}
+
+    def classify(state):
+        decision = route(state, model)
+        _log(
+            state, "classify", request=state["request"][:200],
+            intent=decision["intent"], route_source=decision["route_source"],
+        )
+        return decision
+
+    async def select_tool(state):
+        steps = state["steps"]
+        continuing = bool(
+            state["intent"] == "check_draft" and steps
+            and steps[-1]["tool"] == "detect_duplicate" and steps[-1]["source"] == "rules"
+        )
+        failures = []
+        selection = AIMessage(content="")
+        if not continuing:
+            try:
+                if model is None:
+                    raise llm.LLMError("GEMINI_API_KEY가 설정되지 않았습니다")
+                required = ", ".join(_required(state))
+                draft_instructions = ""
+                if state["intent"] == "check_draft":
+                    related_ids = _related_ids(state, ctx.min_score)
+                    if related_ids:
+                        draft_instructions = f"get_post로 조회가 필요한 관련 글 번호: {related_ids}\n"
+                prompt = SystemMessage(content=(
+                    "게시판 도우미입니다. 결과를 확인하며 필요한 tool을 고르고, 완료하면 tool 호출 없이 끝내세요.\n"
+                    "본문 인자는 초안 본문을 사용하고, 초안 본문이 없으면 요청을 사용하세요.\n"
+                    f"요청 유형: {state['intent']}\n필수 tool: {required}\n대상 글 번호: {state.get('post_id')}\n"
+                    f"{draft_instructions}"
+                    f"초안: {json.dumps(state.get('draft'), ensure_ascii=False)}"
+                ))
+                selection = await model.bind_tools(tools).ainvoke([prompt, *state["messages"]])
+            except Exception as exc:
+                failures.append(f"tool 선택 LLM 실패: {str(exc) or type(exc).__name__}")
+
+        supplemented = state["supplemented"]
+        source = "llm"
+        if not selection.tool_calls and (continuing or not supplemented):
+            calls, rule_failures = _rule_calls(state, ctx, continuing)
+            failures.extend(rule_failures)
+            supplemented = True
+            if calls:
+                source = "rules"
+                selection = AIMessage(content="", additional_kwargs={"source": source}, tool_calls=[
+                    {"name": name, "args": args, "id": f"rules-{uuid4().hex}"} for name, args in calls
+                ])
+
+        remaining = max_steps - state["step_count"]
+        calls = [{**call, "id": call["id"] or uuid4().hex} for call in selection.tool_calls[:remaining]]
+        selection = selection.model_copy(update={"tool_calls": calls})
+        _log(state, "select_tool", source=source, tools=[call["name"] for call in calls])
+        return {"messages": [selection], "failures": failures, "supplemented": supplemented}
+
+    async def run_tools(state):
+        calls = state["messages"][-1].tool_calls
+        seen = state["seen_calls"].copy()
+        counts = state["call_counts"].copy()
+        messages = []
+        for call in calls:
+            name, args = call["name"], call["args"]
+            signature = (name, json.dumps(args, sort_keys=True, ensure_ascii=False))
+            if signature in seen:
+                response = _error("blocked", f"같은 호출 반복 차단: {name}")
+            elif counts.get(name, 0) >= TOOL_LIMIT:
+                response = _error("blocked", f"tool 별 상한({TOOL_LIMIT}회) 차단: {name}")
+            else:
+                seen.add(signature)
+                counts[name] = counts.get(name, 0) + 1
+                response = await _tool_response(by_name, call)
+            messages.append(ToolMessage(
+                content=json.dumps(response, ensure_ascii=False), name=name, tool_call_id=call["id"],
+                status="success" if response["ok"] else "error",
+            ))
+        _log(state, "run_tools", args=json.dumps([call["args"] for call in calls], ensure_ascii=False)[:200])
+        return {
+            "messages": messages, "seen_calls": seen, "call_counts": counts,
+            "step_count": state["step_count"] + len(calls),
+        }
+
+    def check_result(state):
+        messages = state["messages"]
+        selection_index = next(i for i in range(len(messages) - 1, -1, -1) if isinstance(messages[i], AIMessage))
+        selection = messages[selection_index]
+        source = selection.additional_kwargs.get("source", "llm")
+        steps, failures = [], []
+        tools_used = state["tools_used"].copy()
+        for call, message in zip(selection.tool_calls, messages[selection_index + 1:], strict=True):
+            response = json.loads(message.content)
+            name, ok = call["name"], response["ok"]
+            summary = "성공" if ok else response["error"]["message"]
+            steps.append({
+                "n": len(state["steps"]) + len(steps) + 1, "tool": name, "args": call["args"],
+                "ok": ok, "summary": summary, "source": source,
+            })
+            if not ok:
+                failures.append(f"{name}: {summary}")
+            elif name not in tools_used:
+                tools_used.append(name)
+        if state["step_count"] >= max_steps:
+            failures.append(f"최대 반복({max_steps}회)에 도달해 멈췄습니다")
+        _log(state, "check_result", step_count=state["step_count"])
+        return {"steps": steps, "failures": failures, "tools_used": tools_used}
+
+    def compose(state):
+        _log(state, "compose")
+        _log_final(state, "compose")
+        return {}
+
+    graph = StateGraph(AgentState)
+    graph.add_node("classify", classify)
+    graph.add_node("select_tool", select_tool)
+    graph.add_node("run_tools", run_tools)
+    graph.add_node("check_result", check_result)
+    graph.add_node("compose", compose)
+    graph.add_edge(START, "classify")
+    graph.add_edge("classify", "select_tool")
+    graph.add_conditional_edges(
+        "select_tool", lambda state: "tool 호출 있음" if state["messages"][-1].tool_calls else "tool 호출 없음",
+        {"tool 호출 있음": "run_tools", "tool 호출 없음": "compose"},
+    )
+    graph.add_edge("run_tools", "check_result")
+    graph.add_conditional_edges(
+        "check_result", lambda state: "max_steps 도달" if state["step_count"] >= max_steps else "계속",
+        {"max_steps 도달": "compose", "계속": "select_tool"},
+    )
+    graph.add_edge("compose", END)
+    return graph.compile(checkpointer=checkpointer)
+
+
+async def run_graph(
+    request: str, draft: Draft | None, mode: str | None, post_id: int | None,
+    ctx: ToolContext, model, max_steps=6,
+) -> AgentState:
+    @tool
+    def rag_ask(question: str) -> str:
+        """게시글 근거를 검색해 질문에 답합니다."""
+        result = ask.answer_question(question, ctx.index_path, ctx.embed, ctx.generate, min_score=ctx.min_score)
+        return json.dumps({"ok": True, "result": result}, ensure_ascii=False)
+
+    state: AgentState = {
+        "run_id": uuid4().hex, "request": request, "draft": draft, "mode": mode, "post_id": post_id,
+        "messages": [HumanMessage(content=request)], "steps": [], "tools_used": [], "failures": [],
+        "call_counts": {}, "seen_calls": set(), "step_count": 0, "supplemented": False,
+        "result": {}, "answer": "",
+    }
+    config = {"configurable": {"thread_id": state["run_id"]}, "recursion_limit": 4 * max_steps + 10}
+    async with open_session(ctx, caller="agent") as session:
+        tools = await load_mcp_tools(session)
+        graph = build_graph([*tools, rag_ask], model, ctx, max_steps, checkpointer=InMemorySaver())
+        try:
+            return await graph.ainvoke(state, config)
+        except GraphRecursionError:
+            checkpoint = await graph.aget_state(config)
+            latest = {**state, **checkpoint.values}
+            reason = "그래프 반복 상한 초과"
+            latest["failures"] = [*latest["failures"], reason]
+            latest["answer"] = reason
+            _log_final(latest, "run_graph")
+            return latest
