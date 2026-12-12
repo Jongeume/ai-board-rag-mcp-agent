@@ -1,8 +1,43 @@
 import math
 from contextlib import closing
+from typing import Iterator
+
+from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+from langchain_core.messages import AIMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.runnables import RunnableLambda
+from pydantic import BaseModel, Field
 
 from app import db, repo
 from app.rag import store
+
+
+class FakeToolModel(GenericFakeChatModel):
+    messages: Iterator[AIMessage | str | dict | BaseModel | Exception]
+    calls: list[dict] = Field(default_factory=list)
+
+    def _next_response(self):
+        response = next(self.messages, AIMessage(content="끝"))
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        self.calls.append({"input": messages})
+        response = self._next_response()
+        if isinstance(response, str):
+            response = AIMessage(content=response)
+        return ChatResult(generations=[ChatGeneration(message=response)])
+
+    def bind_tools(self, tools, **kwargs):
+        return self
+
+    def with_structured_output(self, schema, **kwargs):
+        def invoke(value):
+            self.calls.append({"input": value, "schema": schema})
+            return self._next_response()
+
+        return RunnableLambda(invoke)
 
 
 FAKE_VOCAB = (
