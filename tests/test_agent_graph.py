@@ -90,6 +90,7 @@ def test_repeat_calls_are_blocked_and_count_toward_six_steps(ctx):
     assert state["tools_used"] == ["get_post"]
     assert state["failures"] == ["get_post: 같은 호출 반복 차단: get_post"] * 5 + [
         "최대 반복(6회)에 도달해 멈췄습니다",
+        "게시글 번호가 필요합니다",
     ]
     assert len(read_jsonl(ctx.tool_log_path)) == 1
     assert tool_result(state["messages"][-1]) == {
@@ -146,7 +147,8 @@ def test_rules_supplement_writing_help(ctx, first_response):
     expected = ["tool 선택 LLM 실패: 그다음 모델 오류"]
     if isinstance(first_response, RuntimeError):
         expected.insert(0, "tool 선택 LLM 실패: 가짜 모델 오류")
-    assert state["failures"] == expected
+    assert state["failures"][:len(expected)] == expected
+    assert [item.split(":")[0] for item in state["failures"][len(expected):]] == ["답변 작성 LLM 실패"]
 
 
 def test_unsuccessful_rules_supplement_is_attempted_once(ctx, tmp_path):

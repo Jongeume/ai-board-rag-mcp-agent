@@ -13,6 +13,7 @@ from langgraph.errors import GraphRecursionError
 from langgraph.graph import END, START, StateGraph
 
 from app import _AI_DEFAULTS, db, llm, repo
+from app.agent import compose as composer
 from app.agent.intent import extract_keyword, route
 from app.agent.state import AgentState, Draft
 from app.mcp.client import open_session
@@ -233,10 +234,41 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=6, *, checkpointer=Non
         _log(state, "check_result", step_count=state["step_count"])
         return {"steps": steps, "failures": failures, "tools_used": tools_used}
 
-    def compose(state):
+    async def compose(state):
+        update = {}
+        if composer.needs_search_fallback(state) and state["step_count"] < max_steps:
+            # rag_ask 가 실패한 질문은 search_posts 후보라도 답변에 싣는다.
+            keyword = extract_keyword(state["request"])
+            if keyword is None:
+                update["failures"] = ["검색에 사용할 핵심어가 없습니다"]
+            else:
+                call = {"name": "search_posts", "args": {"keyword": keyword}, "id": f"rules-{uuid4().hex}"}
+                response = await _tool_response(by_name, call)
+                ok = response["ok"]
+                summary = "성공" if ok else response["error"]["message"]
+                message = ToolMessage(
+                    content=json.dumps(response, ensure_ascii=False), name="search_posts",
+                    tool_call_id=call["id"], status="success" if ok else "error",
+                )
+                update["messages"] = [message]
+                update["step_count"] = state["step_count"] + 1
+                update["steps"] = [{
+                    "n": len(state["steps"]) + 1, "tool": "search_posts", "args": call["args"],
+                    "ok": ok, "summary": summary, "source": "rules",
+                }]
+                update["failures"] = [] if ok else [f"search_posts: {summary}"]
+                if ok:
+                    update["tools_used"] = [*state["tools_used"], "search_posts"]
+        merged = {**state, **update}
+        merged["messages"] = [*state["messages"], *update.get("messages", [])]
+        merged["failures"] = [*state["failures"], *update.get("failures", [])]
+        composed = composer.compose_answer(merged, model, ctx.min_score)
+        update["result"], update["answer"] = composed["result"], composed["answer"]
+        update["failures"] = [*update.get("failures", []), *composed["failures"]]
+        merged = {**merged, "failures": [*merged["failures"], *composed["failures"]]}
         _log(state, "compose")
-        _log_final(state, "compose")
-        return {}
+        _log_final(merged, "compose")
+        return update
 
     graph = StateGraph(AgentState)
     graph.add_node("classify", classify)
@@ -286,6 +318,6 @@ async def run_graph(
             latest = {**state, **checkpoint.values}
             reason = "그래프 반복 상한 초과"
             latest["failures"] = [*latest["failures"], reason]
-            latest["answer"] = reason
+            latest["answer"] = composer.append_footer(reason, latest["tools_used"], latest["failures"])
             _log_final(latest, "run_graph")
             return latest
