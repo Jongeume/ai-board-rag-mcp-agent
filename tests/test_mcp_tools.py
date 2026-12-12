@@ -339,7 +339,7 @@ def test_context_helpers_agree_on_defaults(app, tmp_path, monkeypatch, empty):
         assert Path(ctx.db_path) == tmp_path / "instance" / "board.db"
         assert Path(ctx.index_path) == tmp_path / "data" / "chroma"
         assert Path(ctx.tool_log_path) == tmp_path / "data" / "logs" / "tool_calls.jsonl"
-        assert (ctx.min_score, ctx.dup_high, ctx.dup_medium) == (0.55, 0.85, 0.70)
+        assert (ctx.min_score, ctx.dup_high, ctx.dup_medium) == (0.67, 0.85, 0.70)
     assert not (tmp_path / "instance").exists()
     assert not (tmp_path / "data").exists()
 

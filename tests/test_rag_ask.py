@@ -17,8 +17,8 @@ NO_EVIDENCE = "근거가 부족합니다. 관련 게시글을 찾지 못했습�
 def test_answer_uses_search_hits_as_evidence(tmp_path, monkeypatch):
     hits = [
         {"post_id": 8, "title": "문맥 교환 원리", "score": 0.87654, "text": "주소 공간이 바뀝니다."},
-        {"post_id": 2, "title": "비용 비교", "score": 0.55, "text": "스레드는 주소 공간을 공유합니다."},
-        {"post_id": 3, "title": "다른 주제", "score": 0.54999, "text": "검색 점수가 낮은 글입니다."},
+        {"post_id": 2, "title": "비용 비교", "score": 0.67, "text": "스레드는 주소 공간을 공유합니다."},
+        {"post_id": 3, "title": "다른 주제", "score": 0.66999, "text": "검색 점수가 낮은 글입니다."},
     ]
     search = Mock(return_value=hits)
     monkeypatch.setattr(store, "search", search)
@@ -43,13 +43,13 @@ def test_answer_uses_search_hits_as_evidence(tmp_path, monkeypatch):
         "answer": generate.return_value,
         "sources": [
             {"post_id": 8, "title": "문맥 교환 원리", "score": 0.877},
-            {"post_id": 2, "title": "비용 비교", "score": 0.55},
+            {"post_id": 2, "title": "비용 비교", "score": 0.67},
         ],
         "insufficient": False,
     }
 
 
-@pytest.mark.parametrize("score", [None, 0.54999])
+@pytest.mark.parametrize("score", [None, 0.65175, 0.66999])
 def test_no_hit_at_threshold_skips_generation(tmp_path, monkeypatch, score):
     hits = [] if score is None else [
         {"post_id": 1, "title": "관련 없는 글", "score": score, "text": "본문"}
@@ -242,7 +242,7 @@ def test_app_settings_defaults_and_relative_paths(db_path, tmp_path, monkeypatch
     assert app.config["TOOL_LOG_PATH"] == str(tmp_path / "data" / "logs" / "tool_calls.jsonl")
     assert app.config["AGENT_LOG_PATH"] == str(tmp_path / "custom" / "agent.jsonl")
     assert app.config["GEMINI_EMBED_MODEL"] == "gemini-embedding-001"
-    assert app.config["RAG_MIN_SCORE"] == 0.55
+    assert app.config["RAG_MIN_SCORE"] == 0.67
     assert app.config["DUP_HIGH"] == 0.85
     assert app.config["DUP_MEDIUM"] == 0.70
     assert not (tmp_path / "data").exists()

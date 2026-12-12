@@ -3,7 +3,7 @@ from pathlib import Path
 from app.rag import store
 
 
-MIN_SCORE = 0.55
+MIN_SCORE = 0.67
 INSUFFICIENT_PREFIX = "근거가 부족합니다"
 INSUFFICIENT_ANSWER = f"{INSUFFICIENT_PREFIX}. 관련 게시글을 찾지 못했습니다."
 MAX_CONTEXT_CHARS = 4000
