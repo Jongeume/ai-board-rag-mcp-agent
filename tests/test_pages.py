@@ -2,6 +2,31 @@ import re
 
 from app.db import REPO_ROOT
 
+
+def test_assistant_page(client):
+    response = client.get("/assistant")
+    assert response.status_code == 200
+    assert response.mimetype == "text/html"
+
+    html = response.get_data(as_text=True)
+    assert re.search(r'<textarea\b[^>]*\bid="assistant-question"', html)
+    button = re.search(r'<button\b([^>]*)>게시판에 질문</button>', html)
+    assert button is not None
+    assert 'id="ask-btn"' in button[1]
+    assert 'type="button"' in button[1]
+    assert 'id="assistant-answer"' in html
+    assert re.search(r'<ul\b[^>]*\bid="assistant-sources"', html)
+    for script in ("api.js", "assistant.js"):
+        assert re.search(rf'<script\b[^>]*\bsrc="/static/js/{re.escape(script)}"', html)
+        assert client.get(f"/static/js/{script}").status_code == 200
+
+
+def test_board_pages_link_to_assistant(client):
+    for url in ("/", "/posts/1", "/new"):
+        html = client.get(url).get_data(as_text=True)
+        assert re.search(r'<nav\b[^>]*>.*?<a\b[^>]*\bhref="/assistant"', html, re.S), url
+
+
 def test_pages_have_fixed_ids(client):
     cases = {"/": ["post-list", "new-post-link"],
              "/new": ["post-form", "post-error"],

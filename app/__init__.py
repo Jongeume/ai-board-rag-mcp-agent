@@ -69,6 +69,10 @@ def create_app(config: dict | None = None) -> Flask:
     def new_page():
         return app.send_static_file("new.html")
 
+    @app.get("/assistant")
+    def assistant_page():
+        return app.send_static_file("assistant.html")
+
     @app.get("/posts/<int:post_id>")
     def post_page(post_id: int):
         return app.send_static_file("post.html")

@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI 도우미</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/js/api.js" defer></script>
+  <script src="/static/js/assistant.js" defer></script>
+</head>
+<body>
+  <main>
+    <nav>
+      <a href="/">게시판 목록</a>
+      <a href="/assistant" aria-current="page">AI 도우미</a>
+    </nav>
+    <h1>AI 도우미</h1>
+    <div class="assistant-question">
+      <label for="assistant-question">질문<textarea id="assistant-question" rows="4"></textarea></label>
+      <button id="ask-btn" type="button">게시판에 질문</button>
+      <p id="assistant-error" class="error" role="alert"></p>
+    </div>
+    <h2>답변</h2>
+    <p id="assistant-answer" class="preserve-lines" role="status"></p>
+    <h2>참고 게시글</h2>
+    <ul id="assistant-sources" class="entries"></ul>
+  </main>
+</body>
+</html>
