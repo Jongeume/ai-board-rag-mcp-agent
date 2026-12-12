@@ -285,3 +285,31 @@ def test_agent_log_has_one_line_per_node_and_final(ctx, app):
     assert {key: final[key] for key in ("intent", "route_source", "tools_used", "failures", "step_count")} == {
         key: state[key] for key in ("intent", "route_source", "tools_used", "failures", "step_count")
     }
+
+
+def test_selection_keeps_llm_message_metadata(ctx):
+    selection = AIMessage(
+        content="", id="llm-msg-1", additional_kwargs={"thought_signature": "sig"},
+        response_metadata={"model_name": "fake"},
+        tool_calls=[
+            {"id": "ok", "name": "get_post", "args": {"post_id": 1}},
+            {"id": "huge", "name": "get_post", "args": {"post_id": 2**64}},
+        ],
+    )
+    state, _ = run(ctx, selection, "끝", "끝", intent="rag_qa", request="프로세스 글 찾아줘")
+
+    kept = next(m for m in state["messages"] if isinstance(m, AIMessage) and m.id == "llm-msg-1")
+    assert kept.additional_kwargs == {"thought_signature": "sig"}
+    assert kept.response_metadata["model_name"] == "fake"
+    assert [call["id"] for call in kept.tool_calls] == ["ok"]
+
+
+@pytest.mark.parametrize("extra", [
+    {"content": [{"type": "text", "text": "x", "n": 2**64}]},
+    {"content": "", "additional_kwargs": {"n": 2**64}},
+])
+def test_selection_with_huge_int_outside_tool_args_does_not_crash(ctx, extra):
+    selection = AIMessage(**extra, tool_calls=[{"id": "ok", "name": "get_post", "args": {"post_id": 1}}])
+    state, _ = run(ctx, selection, "끝", "끝", intent="rag_qa", request="프로세스 글 찾아줘")
+
+    assert any(step["tool"] == "get_post" and step["args"] == {"post_id": 1} for step in state["steps"])

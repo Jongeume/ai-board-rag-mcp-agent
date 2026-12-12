@@ -190,7 +190,11 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=6, *, checkpointer=Non
                         failures.append(f"tool 선택 LLM 실패 ({call['name']}): 인자 정수가 64비트 정수 범위를 벗어났습니다")
                     else:
                         kept.append(call)
-                selection = AIMessage(content=selection.content, tool_calls=kept)
+                # 걸러낸 호출만 빼고 Gemini thought signature 같은 메타데이터는 지킨다.
+                selection = selection.model_copy(update={"tool_calls": kept})
+                if any(map(_out_of_int64, (selection.content, selection.additional_kwargs, selection.response_metadata))):
+                    failures.append("tool 선택 LLM 실패: 응답에 64비트 정수 범위를 벗어난 값이 있어 메타데이터를 버렸습니다")
+                    selection = AIMessage(content="", tool_calls=kept)
             except Exception as exc:
                 failures.append(f"tool 선택 LLM 실패: {str(exc) or type(exc).__name__}")
 

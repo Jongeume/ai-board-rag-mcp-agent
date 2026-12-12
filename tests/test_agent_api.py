@@ -273,3 +273,14 @@ def test_agent_run_does_not_repeat_same_failure(client, board, monkeypatch):
         assert response.status_code == 200
         failures = response.get_json()["failures"]
         assert len(failures) == len(set(failures)), failures
+
+
+def test_agent_run_skips_zero_and_uses_next_post_number(client, board, monkeypatch):
+    monkeypatch.setattr(chat_model, "make_chat_model", lambda: (_ for _ in ()).throw(llm.LLMError("키 없음")))
+
+    response = post(client, request="#0 말고 #1 댓글 요약해줘")
+
+    assert response.status_code == 200
+    data = response.get_json()
+    assert data["intent"] == "thread_summary"
+    assert data["result"]["post"] == SAMPLE_POSTS[0]

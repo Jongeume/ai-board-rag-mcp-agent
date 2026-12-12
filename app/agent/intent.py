@@ -34,8 +34,11 @@ def _has_draft_body(draft: Draft | None) -> bool:
 
 def extract_post_id(request: str) -> int | None:
     # "#0" 은 글 번호가 아닌 표기로 보고 무시한다. 범위 밖의 큰 번호는 그대로 돌려줘 API 가 400 으로 거른다.
-    number = _POST_NUMBER.search(request)
-    return (int(number[1] or number[2]) or None) if number else None
+    for number in _POST_NUMBER.finditer(request):
+        parsed = int(number[1] or number[2])
+        if parsed:
+            return parsed
+    return None
 
 
 def classify_rules(
