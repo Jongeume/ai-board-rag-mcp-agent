@@ -32,13 +32,25 @@
 
 ---
 
-### Task 0: 환경 준비 (Claude Code, 하네스 전)
+### Task 0: 환경 준비 (Claude Code, 하네스 전) — 12-12 완료
 
-- [ ] `.venv/Scripts/python -m pip install mcp` 후 `requirements.txt` 에 `mcp==<설치 버전>` 고정 (설치 시 같이 들어온 패키지는 적지 않는다)
-- [ ] 설치된 `mcp` 의 서버 API 위치를 확인해 Task 7 프롬프트에 적는다 (1.x 는 `mcp.server.fastmcp.FastMCP`; 2.x 는 바뀌었을 수 있음 — 저수준 `mcp.server.lowlevel.Server` 도 후보)
-- [ ] `.env.example` 에 `GEMINI_EMBED_MODEL=` · `RAG_INDEX_PATH=` · `RAG_MIN_SCORE=` 추가
-- [ ] `.ai/project.json` 의 `branch` 를 실제 작업 브랜치로 맞춘다. `commitPaths` 에 이미 app · static · scripts · tests · docs 가 있다.
-- [ ] 커밋 `chore: RAG · MCP · Agent 환경 준비 (mcp 고정, 환경 변수 예시)`
+- [x] `.venv/Scripts/python -m pip install mcp` → **mcp 2.3.0**, `requirements.txt` 에 `mcp==2.3.0` 고정
+- [x] SDK API 위치 확인 (12-12, scratchpad 시험으로 직접 실행해 확인)
+	- 2.x 에서 `mcp.server.fastmcp` 는 없다 (import 하면 "FastMCP was renamed to MCPServer" 오류). 고수준은 `mcp.server.mcpserver.MCPServer` 인데, `add_tool(fn, ...)` 에 입력 스키마를 넘길 칸이 없다 (함수 서명에서 만든다). 레지스트리 스키마를 그대로 쓸 수 없고, 서명 기반 검증이 레지스트리의 `invalid_input` 보다 먼저 걸릴 수 있어 쓰지 않는다.
+	- **쓸 것 : 저수준 `mcp.server.lowlevel.Server`**
+		- `Server("board", on_list_tools=..., on_call_tool=...)`, 두 콜백은 `async def f(ctx, params)`
+		- `on_list_tools` → `types.ListToolsResult(tools=[types.Tool(name=, description=, input_schema=<JSON Schema dict>)])` — 레지스트리 스키마를 그대로 넘길 수 있다
+		- `on_call_tool` → `params.name` · `params.arguments` 를 받아 `types.CallToolResult(content=[types.TextContent(type="text", text=json.dumps(결과, ensure_ascii=False))], is_error=not 결과["ok"])`
+		- `get_tool_input_schema` 를 주지 않으면 SDK 가 입력을 검증하지 않는다 → `{"post_id": "x"}` 가 그대로 레지스트리까지 온다 (확인함)
+	- stdio 서버 : `from mcp.server.stdio import stdio_server` → `async with stdio_server() as (r, w): await server.run(r, w, server.create_initialization_options())`, `anyio.run(main)`
+	- 클라이언트 : `mcp.Client(...)` 를 `async with` 로
+		- 테스트(프로세스 없이) : `mcp.Client(server)` — 서버 객체를 그대로 넘기면 메모리 안에서 연결된다
+		- 데모(stdio) : `mcp.Client(StdioServerParameters(command=sys.executable, args=[서버 스크립트 경로]))` (`from mcp.client.stdio import StdioServerParameters`)
+		- `await c.list_tools()` → `.tools[i].name` · `.input_schema`, `await c.call_tool(name, args)` → `.content[0].text` · `.is_error`
+	- 이 PC(Windows, Python 3.13)에서 메모리 연결 · stdio 연결 모두 실제로 돌려 확인했다
+- [x] `.env.example` 에 `GEMINI_EMBED_MODEL=` · `RAG_INDEX_PATH=` · `RAG_MIN_SCORE=` 추가
+- [x] `.ai/project.json` `branch` 는 `feat/day1-2` 그대로 (이 브랜치에서 이어서 작업)
+- [x] 커밋 (requirements · .env.example · 계획)
 
 ### Task 1: 임베딩 감싸기와 테스트 가짜
 
@@ -137,8 +149,8 @@
 
 **Files:** Create `app/mcp/server.py`, `scripts/mcp_server.py`, `scripts/mcp_demo.py`, `tests/test_mcp_server.py`
 
-- [ ] 테스트 먼저 (프로세스 없이) : `build_server(ctx)` 의 tool 목록 이름 = 레지스트리 이름, 입력 스키마가 같다; 서버 경유 `get_post` 호출 결과 JSON 이 `call_tool` 결과와 같다; 잘못된 입력 → 같은 `invalid_input` JSON; 로그 caller 가 `"mcp"`
-- [ ] 구현 : 설계 4.3. SDK API 위치는 Task 0 에서 Claude 가 프롬프트에 적은 것을 따른다. `scripts/mcp_server.py` 는 stdio 로 서버 실행, `scripts/mcp_demo.py` 는 SDK stdio 클라이언트로 `mcp_server.py` 를 띄워 tool 목록 · `search_posts{keyword}` · `get_post{1}` · `get_post{"x"}` 결과를 출력
+- [ ] 테스트 먼저 (프로세스 없이, `mcp.Client(build_server(ctx))`) : `build_server(ctx)` 의 tool 목록 이름 = 레지스트리 이름, 입력 스키마가 같다; 서버 경유 `get_post` 호출 결과 JSON 이 `call_tool` 결과와 같다; 잘못된 입력 → 같은 `invalid_input` JSON; 로그 caller 가 `"mcp"`
+- [ ] 구현 : 설계 4.3. SDK 사용법은 위 **Task 0 의 "쓸 것"** 을 그대로 따른다 (저수준 `Server`, `MCPServer` · `fastmcp` 쓰지 않음). 테스트는 `mcp.Client(server)` 메모리 연결, `anyio.run` 또는 `asyncio.run` 으로. `scripts/mcp_server.py` 는 stdio 로 서버 실행, `scripts/mcp_demo.py` 는 SDK stdio 클라이언트로 `mcp_server.py` 를 띄워 tool 목록 · `search_posts{keyword}` · `get_post{1}` · `get_post{"x"}` 결과를 출력
 - 데모 스크립트 자체는 실제 DB · 색인이 필요해 자동 테스트에 넣지 않는다 (Task 12 수동 확인)
 - **통과 조건 :** 위 테스트 통과
 - **테스트 :** `.venv/Scripts/python -m pytest -q`

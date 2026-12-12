@@ -132,7 +132,7 @@
 
 ### 4.3 MCP 서버 (`app/mcp/server.py`, `scripts/mcp_server.py`, `scripts/mcp_demo.py`)
 
-- 공식 `mcp` 패키지(설치 버전은 Task 0 에서 고정)로 stdio 서버. 레지스트리의 tool 을 이름 · 설명 · JSON Schema 그대로 등록하고, 호출은 `call_tool(..., caller="mcp")` 로 넘긴다. 결과 dict 를 JSON 텍스트로 돌려준다.
+- 공식 `mcp` 패키지 2.3.0 의 저수준 `mcp.server.lowlevel.Server` 로 stdio 서버 (고수준 `MCPServer` 는 스키마를 함수 서명에서 만들어 레지스트리 스키마 · 오류 형식을 그대로 쓸 수 없어서 쓰지 않는다, 계획 Task 0). 레지스트리의 tool 을 이름 · 설명 · JSON Schema 그대로 등록하고, 호출은 `call_tool(..., caller="mcp")` 로 넘긴다. 결과 dict 를 JSON 텍스트로 돌려준다.
 - `scripts/mcp_demo.py` : MCP stdio 클라이언트로 서버를 띄워 tool 목록 → 정상 호출 2개 → 잘못된 입력 1개를 출력. "실제 클라이언트 연결" 대신 이것으로 확인한다.
 - 테스트 : 서버 객체의 tool 목록이 레지스트리와 같은지, 서버 경유 호출 결과가 `call_tool` 과 같은지 (프로세스 없이).
 
