@@ -1,4 +1,8 @@
 import math
+from contextlib import closing
+
+from app import db, repo
+from app.rag import store
 
 
 FAKE_VOCAB = (
@@ -88,3 +92,20 @@ def fake_generate_factory(reply: str):
         return reply
 
     return generate
+
+
+def make_index(posts, path) -> dict:
+    return store.build_index(posts, fake_embed, path)
+
+
+def seed_sample_posts(db_path):
+    with closing(db.connect(db_path)) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'posts'").fetchone():
+            db.init_db(db_path, conn)
+        for post in SAMPLE_POSTS:
+            post_id = repo.create_post(
+                conn, post["title"], post["body"], post["author"], post["tags"], post["created_at"], commit=False
+            )
+            for comment in post["comments"]:
+                repo.add_comment(conn, post_id, comment["author"], comment["body"], comment["created_at"], commit=False)
