@@ -123,6 +123,27 @@ def test_agent_run_rejects_ids_outside_positive_sqlite_range(client, monkeypatch
     assert response.get_json() == {"error": "post_id는 1부터 9223372036854775807까지의 정수여야 합니다"}
 
 
+@pytest.mark.parametrize("request_text", [f"#{2**64} 댓글 요약해줘", f"{2**64}번 글 댓글 요약해줘"])
+def test_agent_run_rejects_oversized_id_in_request_text(client, monkeypatch, request_text):
+    monkeypatch.setattr(run, "run_request", lambda *args, **kwargs: pytest.fail("Agent에 넘기기 전에 검증해야 합니다"))
+
+    response = post(client, request=request_text)
+
+    assert response.status_code == 400
+    assert response.get_json() == {"error": "post_id는 1부터 9223372036854775807까지의 정수여야 합니다"}
+
+
+def test_agent_run_preserves_post_number_in_request_text(client, board, monkeypatch):
+    use_model(monkeypatch, FakeToolModel(messages=iter([{"intent": "thread_summary", "post_id": 2}, "끝", "끝"])))
+
+    response = post(client, request="#1 댓글 흐름을 정리해줘")
+
+    assert response.status_code == 200
+    data = response.get_json()
+    assert data["result"] == {"post": SAMPLE_POSTS[0], "summary": "가짜 답변"}
+    assert [step["args"] for step in data["steps"]] == [{"post_id": 1}, {"post_id": 1}]
+
+
 @pytest.mark.parametrize("post_id", [1, 2**63 - 1])
 def test_agent_run_accepts_sqlite_id_edges(client, board, monkeypatch, post_id):
     use_model(monkeypatch, FakeToolModel(messages=iter([{"intent": "thread_summary", "post_id": 2}, "끝", "끝"])))

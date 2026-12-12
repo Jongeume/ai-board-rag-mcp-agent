@@ -9,7 +9,6 @@ from app.rag.ask import MIN_SCORE, answer_question
 
 
 ai_api = Blueprint("ai_api", __name__, url_prefix="/api")
-MAX_POST_ID = 2**63 - 1
 DRAFT_TITLE_MAX_LENGTH = 200
 DRAFT_MAX_TAGS = 20
 DRAFT_TAG_MAX_LENGTH = 50
@@ -84,6 +83,7 @@ def _read_draft(value) -> dict | None:
 def agent_run():
     # app/__init__ 이 이 파일을 먼저 불러오므로 agent · mcp 는 여기서 늦게 불러온다 (순환 import 방지)
     from app.agent import run
+    from app.agent.intent import MAX_POST_ID, extract_post_id
     from app.mcp.registry import context_from_app
 
     data = read_json_object()
@@ -104,6 +104,8 @@ def agent_run():
         return {"error": "점검할 초안 본문이 필요합니다"}, 400
 
     post_id = data.get("post_id")
+    if post_id is None and mode is None:
+        post_id = extract_post_id(request_text)
     if post_id is not None and (type(post_id) is not int or not 1 <= post_id <= MAX_POST_ID):
         return {"error": f"post_id는 1부터 {MAX_POST_ID}까지의 정수여야 합니다"}, 400
 

@@ -7,6 +7,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.agent.state import AgentState, Draft, Intent, NO_CHAT_MODEL, RouteIntent
 
 
+MAX_POST_ID = 2**63 - 1
+
+
 class RouteDecision(BaseModel):
     model_config = ConfigDict(strict=True)
 
@@ -31,6 +34,11 @@ def _has_draft_body(draft: Draft | None) -> bool:
     return bool(draft and draft.get("body", "").strip())
 
 
+def extract_post_id(request: str) -> int | None:
+    number = _POST_NUMBER.search(request)
+    return int(number[1] or number[2]) if number else None
+
+
 def classify_rules(
     request: str, draft: Draft | None, mode: str | None, post_id: int | None
 ) -> AgentState:
@@ -41,10 +49,9 @@ def classify_rules(
         matched = [keyword for keyword in keywords if keyword in request]
         if matched:
             if intent == "thread_summary" and post_id is None:
-                number = _POST_NUMBER.search(request)
-                if number:
-                    parsed = int(number[1] or number[2])
-                    post_id = parsed or None
+                parsed = extract_post_id(request)
+                if parsed is not None and 1 <= parsed <= MAX_POST_ID:
+                    post_id = parsed
             return {"intent": intent, "post_id": post_id, "matched": matched}
 
     fields = [keyword for keyword in ("제목", "태그") if keyword in request]
@@ -89,6 +96,8 @@ def route(state: AgentState, model: BaseChatModel | None) -> AgentState:
             decision = RouteDecision.model_validate(
                 model.with_structured_output(RouteDecision).invoke(prompt)
             )
+            if post_id is None and decision.post_id is not None and decision.post_id > MAX_POST_ID:
+                raise ValueError("대상 글 번호가 SQLite 정수 범위를 벗어났습니다")
             return {
                 "intent": decision.intent,
                 "post_id": post_id if post_id is not None else decision.post_id,
