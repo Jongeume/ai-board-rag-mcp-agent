@@ -12,7 +12,7 @@
 - `POST /api/agent/run` (`app/ai_api.py` 의 `agent_run`) : 입력 검사 뒤 `run_request` 호출
 - LangGraph `StateGraph` Agent (`app/agent/graph.py` 의 `build_graph` · `run_graph`). 노드 5개 : `classify` → `select_tool` → `run_tools` → `check_result` → `compose`
 - 요청 분류 (`app/agent/intent.py` 의 `route`) : LLM 구조화 출력(`RouteDecision`)이 먼저, 실패하면 키워드 규칙(`classify_rules`)
-- 요청 유형 5개와 `REQUIRED` 의 필수 tool. 필수 tool 은 LLM 프롬프트에 알려 주고, LLM 이 호출을 내지 않았을 때 규칙 보충(`_rule_calls`)에 쓰는 목록이다. 실행기가 유형별로 허용 tool 을 제한하거나 필수 tool 완료를 확인하지는 않는다 (LLM 이 다른 tool 만 고르면 필수 tool 없이 끝날 수 있다)
+- 요청 유형 5개와 `REQUIRED` 의 필수 tool. 필수 tool 은 LLM 프롬프트에 알려 주고, 실행기가 **실행을 보장한다** : 아직 성공하지 않았고 규칙으로도 시도하지 않은 필수 tool(`pending`) 수만큼 단계를 늘 남겨 두고(`_budget_calls`), LLM 이 고른 호출이 없으면 규칙 호출(`_rule_calls`)로 직접 부른다. 필수 tool 마다 규칙 시도는 한 번이다. 실행기가 유형별로 허용 tool 을 제한하지는 않는다 (LLM 은 다른 tool 도 고를 수 있다)
 
 | 유형 | 뜻 | 필수 tool |
 |---|---|---|
@@ -20,15 +20,17 @@
 | `duplicate_check` | 중복 글 확인 | `detect_duplicate` |
 | `writing_help` | 글쓰기 보조 (제목 · 태그) | `suggest_tags` |
 | `thread_summary` | 댓글 요약 | `get_post` · `summarize_thread` (글 번호가 없으면 `search_posts`) |
-| `check_draft` | 글쓰기 화면 "AI로 점검" (`mode: "check"`) | `detect_duplicate` · `suggest_tags`. 관련 글(점수 ≥ `min_score`, 앞 2개)이 있으면 `get_post` 를 보충한다 |
+| `check_draft` | 글쓰기 화면 "AI로 점검" (`mode: "check"`) | `detect_duplicate` · `suggest_tags`. 관련 글(점수 ≥ `min_score`, 앞 2개) 중 아직 조회하지 않은 글이 있으면 `get_post` 한 단계를 남겨 두고 규칙으로 조회한다 |
 
 - tool : Day 4 의 MCP tool 5개를 `langchain-mcp-adapters` 의 `load_mcp_tools` 로 붙이고, Agent 전용 로컬 tool `rag_ask` (Day 3 의 `answer_question` 호출)를 더한다.
 - 가드레일
 	- 최대 단계 `max_steps = 6` (실행기에 넘어간 호출 수 기준, 반복 · 상한으로 차단된 호출도 포함)
 	- 같은 tool + 같은 인자 반복 차단 (`seen_calls`)
-	- tool 별 실행 상한 `TOOL_LIMIT = 3` (`call_counts`)
+	- tool 별 실행 상한 `TOOL_LIMIT = 3` (`call_counts`). LLM 호출이 상한의 마지막 1회를 쓰면 필수 tool 의 규칙 재시도 · 관련 글 조회 몫이 사라지므로, 그런 호출은 미리 막는다
+	- 필수 tool 실행 보장 (단계 예약 `_budget_calls` + 규칙 호출 `_rule_calls`, 위 참고)
 	- 댓글 요약은 대상 글 번호와 tool 인자 · 결과의 글 번호가 같은지 확인 (`target_mismatch`)
-	- LLM 이 고른 tool 인자에 64비트 밖 정수가 있으면 실행 전에 빼고 실패로 기록 (`_out_of_int64`)
+	- LLM 이 고른 tool 인자에 64비트 밖 정수 · 순환 참조가 있거나 JSON · 체크포인트로 저장할 수 없으면 실행 전에 빼고 실패로 기록 (`_out_of_int64` · `_can_checkpoint`)
+	- LLM 응답 메시지 자체에 저장할 수 없는 값이 있으면 그 필드만 버린다 (`_checkpoint_selection`, Gemini thought signature 는 지킨다)
 	- LangGraph 반복 상한 `recursion_limit = 4 * max_steps + 10`, 넘으면 그때까지의 상태로 마무리
 - 최종 답변 (`app/agent/compose.py` 의 `compose_answer`) : 유형별 `result` 를 코드로 만들고, 모든 답변 끝에 `사용한 tool:` 줄과 (있으면) `실패한 단계:` 줄을 붙인다.
 - 실행 로그 : `AGENT_LOG_PATH` (기본 `data/logs/agent_runs.jsonl`) 에 노드가 실행될 때마다 한 줄(`classify` · `select_tool` · `run_tools` · `check_result` · `compose`, compose 의 검색 보충도 `run_tools` · `check_result` 줄을 남김), 마지막에 `kind: "final"` 한 줄. tool 호출 로그(`TOOL_LOG_PATH`)는 MCP 레지스트리까지 간 호출만 남는다 (`rag_ask` 와 Agent 에서 미리 차단된 호출은 남지 않음)
@@ -45,7 +47,7 @@
 | `app/agent/chat_model.py` | `make_chat_model` : `ChatGoogleGenerativeAI` (같은 `GEMINI_MODEL`, 재시도 0, 30초) |
 | `app/agent/state.py` | `AgentState` (TypedDict), `Intent` · `RouteIntent` · `Draft` |
 | `app/agent/intent.py` | `RouteDecision` · `extract_post_id` · `classify_rules` · `extract_keyword` · `route` |
-| `app/agent/graph.py` | `REQUIRED` · `TOOL_LIMIT` · `_rule_calls` · `_out_of_int64` · `_tool_response` · `build_graph` · `run_graph` · `_log` · `_log_final` |
+| `app/agent/graph.py` | `REQUIRED` · `TOOL_LIMIT` · `_required` · `_rule_attempts` · `_related_ids` · `_pending_related_ids` · `_budget_calls` · `_rule_calls` · `_out_of_int64` · `_can_checkpoint` · `_checkpoint_selection` · `_tool_response` · `build_graph` · `run_graph` · `_log` · `_log_final` |
 | `app/agent/compose.py` | `ComposeOut` · `needs_search_fallback` · `fallback_title` · `compose_answer` · `append_footer` |
 | `app/mcp/client.py` | `open_session` (Agent 는 `caller="agent"`) |
 | `scripts/agent_graph.py` | 그래프 구조를 mermaid 로 출력 |
@@ -68,22 +70,25 @@ flowchart TD
     D -->|"아니오"| X3["400 mode는 check만 쓸 수 있습니다"]
     D -->|"check"| E{"draft.body 가 공백 아닌 문자열인가"}
     E -->|"없음"| X4["400 점검할 초안 본문이 필요합니다"]
-    D -->|"없음"| F["post_id 필드가 없거나 null 이면 요청에서 #N · N번 글 추출"]
-    E -->|"있음"| G
-    F --> G{"post_id 가 없거나 1 ~ 2^63-1 정수인가"}
+    D -->|"없음"| G
+    E -->|"있음"| G{"post_id 필드가 없거나 null, 또는 1 ~ 2^63-1 정수인가"}
     G -->|"아니오"| X5["400 post_id는 1부터 ... 정수여야 합니다"]
-    G -->|"예"| H["run_request(request, draft, mode, post_id, context_from_app)"]
+    G -->|"예"| F{"post_id 가 null 이고 mode 가 없나"}
+    F -->|"예"| F2["extract_post_id : 요청 본문에서 범위 안 글 번호 추출 (없으면 null)"]
+    F -->|"아니오"| H
+    F2 --> H["run_request(request, draft, mode, post_id, context_from_app)"]
 ```
 
-- `post_id` 필드에 값(null 이 아님)을 보내면 요청 본문의 글 번호는 보지 않는다. `mode: "check"` 일 때도 본문에서 추출하지 않는다.
-- `extract_post_id` 는 `#0` 을 건너뛰고 다음 번호를 본다.
+- `post_id` 필드에 값(null 이 아님)을 보내면 그 값만 검사하고 요청 본문의 글 번호는 보지 않는다. `mode: "check"` 일 때도 본문에서 추출하지 않는다.
+- `extract_post_id` 는 `#N`, `N번 글`, `N번 게시글`, `제N번 글` 을 찾는다. 숫자는 전각 등 유니코드 숫자도 받는다. 1 ~ 2^63-1 밖의 번호(`#0`, `#18446744073709551616` 같은 큰 수)는 글 번호가 아닌 표기로 보고 건너뛰어 다음 후보를 본다. 그래서 본문 번호 때문에 400 이 나지 않는다 (예 : `#큰수 TCP 관련 글 찾아줘` 는 일반 질문).
+- `extract_keyword` 는 `#숫자` 토큰을 검색 핵심어 후보에서 뺀다.
 
 ### 그래프 전체
 
 ```mermaid
 flowchart TD
     S(["START"]) --> C["classify<br/>route : LLM 분류, 실패하면 규칙"]
-    C --> T["select_tool<br/>LLM tool calling, 없으면 규칙 보충"]
+    C --> T["select_tool<br/>LLM tool calling + 필수 tool 단계 예약, 없으면 규칙 호출"]
     T -->|"tool 호출 있음"| R["run_tools<br/>반복 · 상한 · 대상 글 검사 후 MCP 호출"]
     T -->|"tool 호출 없음"| P["compose<br/>유형별 result · answer · 꼬리말"]
     R --> K["check_result<br/>steps · failures · tools_used 기록"]
@@ -119,37 +124,42 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    A["select_tool"] --> B{"check_draft 이고 직전 단계가 규칙의 detect_duplicate 인가 (continuing)"}
-    B -->|"예"| RULE
+    A["select_tool"] --> P0["pending = 필수 tool 중 성공도 규칙 시도도 안 한 것<br/>detail_ids = check_draft 관련 글 중 아직 조회하지 않은 글 (detect_duplicate 결과 전이면 None)"]
+    P0 --> B{"check_draft 이고 직전 단계가 규칙의 detect_duplicate 인가 (continuing)"}
+    B -->|"예"| BUD
     B -->|"아니오"| C["LLM.bind_tools(tools)<br/>프롬프트 : 유형 · 필수 tool · 대상 글 · 관련 글 번호 · 초안"]
     C -->|"예외"| F1["failures : tool 선택 LLM 실패"]
     C --> D["invalid_tool_calls → failures"]
-    D --> E["인자에 64비트 밖 정수가 있는 호출은 빼고 failures"]
-    E --> E2{"남은 메시지 model_dump 의 dict 값 · list · tuple 에 64비트 밖 정수가 있나"}
-    E2 -->|"예"| E3["메타데이터를 버리고 새 AIMessage"]
-    E2 -->|"아니오"| G
-    E3 --> G
-    F1 --> G{"tool 호출이 없고, (continuing 이거나 아직 보충하지 않았나)"}
-    G -->|"예"| RULE["_rule_calls : 규칙으로 호출 만들기, supplemented = True, source = rules"]
+    D --> E["호출 거르기<br/>규칙 재시도도 실패한 필수 tool → skipped_tools (로그)<br/>64비트 밖 정수 · 순환 참조 · JSON · 체크포인트 저장 불가 인자 → failures"]
+    E --> BUD
+    F1 --> BUD["_budget_calls : LLM 호출에 쓸 단계 = 남은 단계 − len(pending) − (관련 글 조회 몫 1)<br/>그 안에서 필수 tool 첫 시도를 먼저 남긴다"]
+    BUD --> CK["_checkpoint_selection : 남긴 호출만 담고, 저장할 수 없는 필드만 버린다<br/>(호출을 걸렀으면 위치 기반 서명 블록도 뺀다)"]
+    CK --> G{"남은 호출이 없고, (pending 이 있거나 check_draft 인가)"}
+    G -->|"예"| RULE["_rule_calls : 규칙 호출 만들기, source = rules<br/>남은 단계 수만큼 자르기, 로그 supplemented_tools"]
     G -->|"아니오"| H
-    RULE --> H["남은 단계 수만큼만 남기기, 이미 있는 실패 문구는 빼기"]
+    RULE --> H["메시지 id 가 이미 있으면 새 id, 이미 있는 실패 문구는 빼기"]
 ```
 
-- 규칙 보충은 LLM 이 고른 호출이 없을 때, 한 실행에 한 번만 한다 (`supplemented`). 예외는 `continuing` 이다 (이미 보충했어도 규칙을 실행한다) : 직전 `steps` 항목이 `source="rules"` 인 `detect_duplicate` 이면 LLM 을 건너뛰고 바로 규칙 호출을 만든다. LLM 이 `detect_duplicate` 를 골랐다면 다음 단계도 LLM 이 먼저 고른다.
+- 단계 예약 : 남은 단계 중 `pending` 수(필수 tool 마다 규칙 재시도 한 번 몫)와, `check_draft` 에서 아직 조회하지 않은 관련 글이 있으면(또는 `detect_duplicate` 결과가 아직 없으면) 1을 뺀 만큼만 LLM 호출을 실행한다. LLM 이 다른 tool 을 여러 개 몰아 넣거나 같은 tool 만 반복해도, 필수 tool 과 관련 글 조회는 규칙으로 실행할 단계가 남는다.
+- 규칙 호출은 LLM 이 고른 호출이 남지 않았을 때 만든다 (LLM 이 tool 없이 끝내려 하거나, 모델 없음 · 예외, 단계 예약으로 모두 잘림). 필수 tool 마다 규칙 시도는 한 번이라(`_rule_attempts`), 규칙 재시도도 실패하면 더 부르지 않는다.
+- `continuing` : 직전 `steps` 항목이 `source="rules"` 인 `detect_duplicate` 이면 LLM 을 건너뛰고 바로 규칙 호출을 만든다.
 - `_rule_calls` 가 만드는 호출
-	- `check_draft` 에서 `detect_duplicate` 가 아직 성공하지 않았고 `continuing` 이 아니면 : `detect_duplicate` 하나만 (단계 번호와 무관, 앞서 LLM 이 다른 tool 을 실행했어도 같다). 관련 글 번호는 그 결과가 있어야 알 수 있기 때문이다.
-	- 그 밖 (`continuing` 포함) : 관련 글(점수 ≥ `min_score`, 앞 2개) 중 아직 조회하지 않은 글의 `get_post`, 그리고 아직 성공하지 않은 필수 tool
+	- `check_draft` 에서 `detect_duplicate` 가 `pending` 이면 : `detect_duplicate` 하나만. 관련 글 번호는 그 결과가 있어야 알 수 있기 때문이다.
+	- 그 밖 : `pending` 필수 tool 을 먼저, 그다음 아직 조회하지 않은 관련 글의 `get_post` (예산이 모자라면 필수 tool 이 먼저 남는다)
 	- 인자 : `search_posts` 는 `extract_keyword` 의 가장 긴 핵심어, `rag_ask` 는 요청 전체, `get_post` · `summarize_thread` 는 대상 글 번호, 초안 tool 은 초안 본문(없으면 요청)과 제목
+- 규칙 보충은 실패가 아니므로 `failures` 에 넣지 않는다. `select_tool` 로그 줄의 `supplemented_tools` · `skipped_tools` 와 `steps` 의 `source: "rules"` 로 확인한다.
 
 ### run_tools (`execute_calls`)
 
 ```mermaid
 flowchart TD
-    A["호출 하나"] --> B{"같은 tool + 같은 인자를 이미 시도했나"}
+    A["호출 하나"] --> B{"같은 tool + 같은 인자를 이미 시도했나<br/>(필수 tool 의 첫 규칙 재시도는 예외)"}
     B -->|"예"| X1["오류 ToolMessage : blocked 같은 호출 반복 차단"]
     B -->|"아니오"| C{"이 tool 의 call_counts 가 3 이상인가"}
     C -->|"예"| X2["오류 ToolMessage : blocked tool 별 상한(3회) 차단"]
-    C -->|"아니오"| CNT["seen_calls 에 기록, call_counts + 1"]
+    C -->|"아니오"| C2{"LLM 호출이 상한의 마지막 1회를 쓰려 하는데<br/>그 tool 이 pending 필수 tool 이거나, 관련 글이 아닌 get_post 인가"}
+    C2 -->|"예"| X4["오류 ToolMessage : blocked 규칙 재시도 · 관련 글 조회 몫을 남기기 위해 호출 차단"]
+    C2 -->|"아니오"| CNT["seen_calls 에 기록, call_counts + 1"]
     CNT --> D{"thread_summary 이고 대상 글 번호가 있고 get_post · summarize_thread 인가"}
     D -->|"예, 인자 post_id 가 int 가 아니거나 ≠ 대상"| X3["오류 ToolMessage : target_mismatch"]
     D -->|"아니오 · 인자 일치"| E["_tool_response : MCP tool 또는 rag_ask 호출"]
@@ -164,12 +174,13 @@ flowchart TD
 - 실행된 호출 수만큼 `step_count` 가 오른다. 차단된 호출도 단계로 센다.
 - 반복 기록(`seen_calls`)과 tool 별 횟수(`call_counts`)는 대상 글 검사 **전에** 올린다. 그래서 `target_mismatch` 로 tool 을 실제로 부르지 않은 호출도 3회 상한을 쓰고, 같은 호출을 다시 내면 반복 차단에 걸린다.
 - 결과 글 번호 비교는 대상 글이 있는 댓글 요약에서, tool 이 성공했을 때만 한다.
+- 필수 tool 의 규칙 재시도는 LLM 이 같은 인자로 이미 실패한 호출이어도 반복 차단에 걸리지 않는다 (재시도는 필수 tool 마다 한 번뿐이라 무한 반복이 없다).
 
 ### check_result (`record_results`)
 
 - 호출마다 `steps` 에 `n` · `tool` · `args` · `ok` · `summary`("성공" 또는 오류 문구) · `source`(llm · rules) 를 남긴다.
 - 실패한 호출은 `failures` 에 `tool: 이유`, 성공한 tool 은 `tools_used` 에 한 번씩 넣는다.
-- `step_count >= max_steps` 면 `최대 반복(6회)에 도달해 멈췄습니다` 를 남기고 compose 로 간다.
+- `step_count >= max_steps` 면 compose 로 간다. 이때 실패가 있거나 성공하지 못한 필수 tool 이 있으면 `최대 반복(6회)에 도달해 멈췄습니다` 를 남긴다 (모든 필수 tool 이 성공하고 실패가 없으면 남기지 않는다).
 
 ### compose (`compose_answer`)
 
@@ -191,7 +202,7 @@ flowchart TD
     F --> G["_log compose · _log_final"]
 ```
 
-- 중복 판단 : `detect_duplicate` 수준이 `high` 면 `recommendation = "comment"` 와 1위 글 번호, 아니면 `new_post`.
+- 중복 판단 : `detect_duplicate` 수준이 `high` 면 `recommendation = "comment"` 와 1위 글 번호, 아니면 `new_post`. `detect_duplicate` 결과가 없으면(규칙 재시도까지 실패) `duplicate` · `recommendation` · `target_post_id` 가 모두 null 이고, 글쓰기 화면은 "제안 : 중복 점검을 하지 못해 제안할 수 없습니다" 를 보인다.
 - `related_posts` 는 점수 ≥ `min_score` 인 후보만 담고, `get_post` 로 조회한 글이면 `comment_count` 를 채운다.
 - LLM 답변 작성(`_write_with_llm`)이 실패하면 `fallback_title`(초안 제목, 없으면 초안 본문 첫 줄 40자, 본문도 없으면 요청 첫 줄 40자)과 규칙 문장을 쓰고 `답변 작성 LLM 실패: 이유` 를 남긴다.
 
@@ -209,14 +220,15 @@ sequenceDiagram
     G->>G: classify → check_draft (mode)
     loop check_result 가 계속을 고르는 동안 (최대 6단계)
         alt 직전 단계가 규칙의 detect_duplicate (continuing)
-            G->>G: 규칙 : 관련 글 get_post + 남은 필수 tool
+            G->>G: 규칙 : 남은 필수 tool + 관련 글 get_post
         else 그 밖
             G->>L: select_tool (tool calling)
-            L-->>G: 고른 호출 (없거나 실패하면 한 번만 규칙 보충)
+            L-->>G: 고른 호출
+            G->>G: 필수 tool · 관련 글 조회 몫을 남기고 자르기, 남은 호출이 없으면 규칙 호출
         end
         G->>M: 고른 호출 실행 (LLM 은 MCP tool 5개와 rag_ask 중 무엇이든 고를 수 있다)
     end
-    Note over G,M: 규칙만으로 가면 detect_duplicate → 관련 글 get_post → suggest_tags 순서다.<br/>LLM 이 고르면 실행되는 호출과 순서가 달라진다 (시연 로그 : detect_duplicate · suggest_tags · get_post)
+    Note over G,M: 규칙만으로 가면 detect_duplicate → suggest_tags → 관련 글 get_post 순서다.<br/>LLM 이 고르면 실행되는 호출과 순서가 달라진다 (시연 로그 : detect_duplicate · suggest_tags · get_post)
     G->>L: ComposeOut (개선 제목 · 안내문)
     G-->>A: result · answer · tools_used · failures · steps
     A-->>U: JSON
@@ -235,7 +247,7 @@ sequenceDiagram
 | 추천 태그 | `suggested_tags` | `ai-check-tags` + 태그 적용 |
 | 사용한 tool 목록 | 응답의 `tools_used` | `ai-check-tools` |
 
-다시 점검을 누르면 이전 제안과 적용 버튼을 먼저 비우고 잠근다. `tests/test_new_check.js` 가 제안 적용, 재점검 중 · 실패 시 버튼 잠금, 추천 태그가 없을 때 버튼 상태를 확인한다.
+다시 점검을 누르면 이전 제안과 적용 버튼을 먼저 비우고 잠근다. `tests/test_new_check.js` 가 제안 적용, 재점검 중 · 실패 시 버튼 잠금, 추천 태그가 없을 때 버튼 상태, 중복 점검을 못 했을 때(null) 제안 문구, "실패한 단계" 표시(`ai-check-failures`)를 확인한다.
 
 ## 실행 · 확인 방법
 
@@ -275,6 +287,13 @@ node --test tests/test_new_check.js
 | `a351318` | LLM tool 인자의 64비트 밖 정수 500 차단과 MCP 입력 상한 |
 | `e6228e0` | tool 선택 메시지 메타데이터 보존과 "#0" 뒤 글 번호 인식 |
 | `163e478` | tool 선택 메시지 전체에서 64비트 밖 정수 검사 |
+| `ed5e7b6` | 빠진 필수 tool 을 규칙으로 불러 채우기, 중복 점검 실패 시 제안 null |
+| `aed1870` | 본문의 `#0` · 범위 밖 글 번호를 일반 질문으로, 번호 표기 넓히기 |
+| `bd197e6` | tool 선택 메시지를 체크포인트 직렬화기로 검사하고 저장 가능한 메타데이터 지키기 |
+| `dbb4c33` | 글쓰기 화면 실패한 단계 표시 JS 테스트 |
+| `0a36c6c` | 실패한 필수 tool 규칙 재시도, 관련 글 조회 몫, 보충 문구를 실패에서 빼기 |
+| `8640a23` | 필수 tool 규칙 재시도 몫을 항상 남기기, 최대 반복 문구 조건 |
+| `05947b1` | 관련 글 조회 몫을 후보 글 기준으로, 같은 id 의 LLM 메시지 덮어쓰기 막기 |
 | `c57411a` · `2c87c9b` | Day 3~5 AI 처리 흐름과 실제 시연 기록, README 정리 |
 
 설계 · 계획 : `docs/superpowers/specs/2026-12-12-rag-mcp-agent-design.md` 5절 · `docs/superpowers/plans/2026-12-12-rag-mcp-agent.md`

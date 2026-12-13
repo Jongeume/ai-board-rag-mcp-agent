@@ -2,7 +2,7 @@
 
 과제 원본 : `D:/ObsidianVaults/크래프톤정글/주차 학습/16주차/W16 과제요구사항.md` (11절 1주 진행 흐름 기준으로 Day 를 나눴다)
 
-작은 게시판(Flask + SQLite + HTML/JS) 위에 RAG(Chroma + Gemini 임베딩) · MCP(FastMCP tool 5개) · Agent(LangGraph `StateGraph`)를 붙였다. 글쓰기 화면의 **AI로 점검** 이 통합 시나리오다. Agent 가 MCP tool 을 골라 부른다. 규칙 보충만으로 가면 `detect_duplicate` → 관련 글 `get_post` → `suggest_tags` 순서이고, LLM 이 고르면 호출과 순서가 달라질 수 있다. 초안 tool `detect_duplicate` · `suggest_tags` 는 RAG 의 임베딩과 Chroma 검색을 다시 쓴다 (RAG 질의응답 `rag_ask` 는 게시판 질문 유형에서 쓴다).
+작은 게시판(Flask + SQLite + HTML/JS) 위에 RAG(Chroma + Gemini 임베딩) · MCP(FastMCP tool 5개) · Agent(LangGraph `StateGraph`)를 붙였다. 글쓰기 화면의 **AI로 점검** 이 통합 시나리오다. Agent 가 MCP tool 을 골라 부른다. LLM 이 무엇을 고르든 유형별 필수 tool 은 실행기가 단계를 남겨 두고 규칙으로라도 부른다. 규칙만으로 가면 `detect_duplicate` → `suggest_tags` → 관련 글 `get_post` 순서이고, LLM 이 고르면 호출과 순서가 달라질 수 있다. 초안 tool `detect_duplicate` · `suggest_tags` 는 RAG 의 임베딩과 Chroma 검색을 다시 쓴다 (RAG 질의응답 `rag_ask` 는 게시판 질문 유형에서 쓴다).
 
 ## Day 문서
 
@@ -13,6 +13,8 @@
 | 3 | RAG 질의응답 구현 | [day3-rag-qa.md](day3-rag-qa.md) |
 | 4 | MCP tool 구현 | [day4-mcp-tools.md](day4-mcp-tools.md) |
 | 5 | Agent 와 통합 시나리오 | [day5-agent.md](day5-agent.md) |
+
+흐름 학습용 핵심 로직 코드 목록(파일 · 함수 · 줄 범위)은 [core-logic.md](core-logic.md) 에 있다.
 
 Day 1~2 의 수동 확인표(통과 기준만 있고 결과 칸은 비어 있다)는 [docs/flow/day1-2.md](../flow/day1-2.md), Day 3~5 의 실제 시연 점수 · 로그 기록은 [docs/flow/day3-5.md](../flow/day3-5.md) 와 [README](../../README.md) 에 있다.
 
@@ -172,29 +174,41 @@ node --test tests/test_new_check.js
 
 - 색인은 스냅샷이다. 글 · 댓글을 추가하면 `scripts/build_index.py` 로 컬렉션 전체를 다시 만든다 (바뀐 글만 다시 색인하는 기능은 없다).
 - RAG 문턱은 seed 30개와 몇 가지 질문의 실측으로 0.55 에서 0.67 로 올렸다 (`23ddcc7`). 중복 문턱 0.85 · 0.70 은 설계에서 정한 값을 시연에 그대로 썼다. 셋 다 더 다양한 질문으로 다시 평가하지 않았다.
-- Gemini 응답 속도 · 할당량(429 · 503)에 따라 결과가 달라진다. Agent 는 분류 · 답변 작성 LLM 이 실패하면 규칙과 대체 문장을 쓰고, tool 선택이 비거나 실패하면 한 번 규칙으로 보충하며, 실패 이유를 `failures` 에 남긴다. 이때 분류 · 제목 품질은 떨어질 수 있다. AI 요약(`/api/posts/<id>/summary`)과 `/api/rag/ask` 는 대체 경로 없이 `LLMError`(키 없음 · 빈 응답 포함)를 503 으로 돌려준다.
-- 과제 8절 tool 중 `create_post_draft` 와 9절 요청 유형 중 운영자 보조 · 주간 리포트는 구현하지 않았다 (tool 5개, 요청 유형 4개 + `check_draft`).
-- Agent 의 유형별 필수 tool(`REQUIRED`)은 LLM 프롬프트와 규칙 보충에만 쓰인다. LLM 이 다른 tool 만 계속 고르면 필수 tool 을 부르지 않고 6단계 상한으로 끝날 수 있다 (문서 대조 검증에서 가짜 모델로 초안 점검이 `search_posts` 만 6번 시도하고 200 으로 끝나는 것이 재현됨). 이때 API 결과는 `duplicate: null` 인데도 `recommendation: "new_post"` 를 돌려주고 (문서 대조 4회차에서 재현), 글쓰기 화면은 "중복 점검을 하지 못했습니다" 와 함께 "제안 : 새 글로 올려도 됩니다" 를 표시한다. `answer` 에는 답변 작성 LLM 의 안내문이 들어갈 수 있다.
+- Gemini 응답 속도 · 할당량(429 · 503)에 따라 결과가 달라진다. Agent 는 분류 · 답변 작성 LLM 이 실패하면 규칙과 대체 문장을 쓰고, tool 선택이 비거나 실패하면 필수 tool 을 규칙으로 부르며, 실패 이유를 `failures` 에 남긴다. 이때 분류 · 제목 품질은 떨어질 수 있다. AI 요약(`/api/posts/<id>/summary`)과 `/api/rag/ask` 는 대체 경로 없이 `LLMError`(키 없음 · 빈 응답 포함)를 503 으로 돌려준다.
+- 과제 8절 tool 중 `create_post_draft` 와 9절 요청 유형 중 운영자 보조 · 주간 리포트는 구현하지 않았다 (tool 5개, 요청 유형 4개 + `check_draft`). 과제 최소 조건(tool 3개, 유형 4개)을 넘는 선택 항목이라 마감 안에 넣지 않았다.
 - 규칙 분류(`classify_rules`)는 키워드 기반이라 LLM 분류가 실패한 경우 오분류가 남을 수 있다.
+- 필수 tool 실행 보장은 단계를 미리 남겨 두는 방식이다. 그래서 LLM 이 고른 호출 중 일부가 단계 예약 때문에 실행되지 않을 수 있고, 필수 tool 을 규칙으로 다시 부르느라 6단계를 다 쓰면 결과가 완전해도 "최대 반복" 문구가 붙을 수 있다. 작은 `max_steps`(3 이하)에서는 LLM 이 고른 올바른 호출도 버려진다 (API 는 6 고정).
+- `post_id` 필드와 요청 본문의 글 번호가 다르면 필드를 따른다 (`{"request":"#3 글 댓글 요약해줘","post_id":1}` → #1 요약). 화면이 명시적으로 준 값을 우선하는 의도된 정책이다.
+- 64비트 밖 인자 · 저장할 수 없는 인자 때문에 걸러낸 LLM 호출은 `failures` 에만 남고 `steps` · `ToolMessage` 에는 없다. 호출을 메시지에서 뺐으므로 짝 맞는 `ToolMessage` 를 둘 수 없고 (Gemini 는 호출 · 응답 짝을 요구), 인자를 `steps` 에 넣으면 같은 직렬화 실패가 나기 때문이다.
 
-### 독립 검증에서 남은 낮음 지적 (`.ai/runs/final-verify/`)
+### 2026-12-14 최종 수정에서 고친 것
 
-마지막 검증(`critic-4.md`, 커밋 `163e478`)의 판정은 PASS-조건부다. 아래는 critic-1~4 의 낮음 지적 가운데 고치지 않고 남은 것이며, 지금 코드에서 그대로인 것만 적었다. 이미 고친 지적(정상 응답 메타데이터 손실, content · `usage_metadata` 큰 정수 500, `#0` 뒤 번호 놓침, `select_tool` 의 같은 실패 문구 중복 기록, README 시연 모델)은 넣지 않았다.
+이전 검증(critic-1~4)과 문서 대조에서 남았던 지적을 아래 커밋으로 고쳤다. 계획 : `docs/superpowers/plans/2026-12-14-final-fix.md` (Task 1~7).
 
-| 지적 | 위치 | 출처 |
+| 고친 지적 | 커밋 |
+|---|---|
+| LLM 이 다른 tool 만 고르면 필수 tool 없이 끝나고, `duplicate: null` 인데 `recommendation: "new_post"` 를 주던 문제 | `ed5e7b6` · `0a36c6c` · `8640a23` · `05947b1` |
+| 본문의 `#0` · `#큰수` 가 400 이던 문제, "12번 게시글" · "제12번 글" · 전각 숫자 미인식 | `aed1870` (`#숫자` 토큰을 검색 핵심어에서 빼는 것은 `0a36c6c`) |
+| dict 키 · set · frozenset 안 큰 정수, 직렬화 불가 객체, 순환 참조로 나던 500. 큰 정수 하나로 thought signature 까지 버리던 문제. 호출을 걸러내면 위치 기반 서명 블록이 다른 호출에 붙을 수 있던 문제 | `bd197e6` · `0a36c6c` |
+| 메시지 전체 검사 회귀 테스트의 빈틈 (example · 추가 필드 · 깊은 중첩) | `bd197e6` |
+| 글쓰기 화면 "실패한 단계" 표시의 JS 테스트 없음 | `dbb4c33` |
+| 같은 id 의 LLM 메시지가 앞 메시지를 덮어써 500 이 나던 문제 | `05947b1` |
+
+독립 검증 기록 : `.ai/runs/final-verify/critic-5.md` ~ `critic-8.md` (구현은 Codex, 검증은 opus-critic). 실제 키 브라우저 시연 : `.ai/runs/final-verify/browser-demo.md` 의 "dbb4c33 뒤" · "0a36c6c 뒤" 절.
+
+### 남은 한계 (고치지 않음)
+
+| 한계 | 위치 | 이유 |
 |---|---|---|
-| `_out_of_int64` 가 dict 키 · set · frozenset 안은 보지 않는다. 그 안에 64비트 밖 정수가 있으면 `/api/agent/run` 이 500 이다. Gemini 응답(JSON)에서는 나오기 어려운 형태다 | `app/agent/graph.py` `_out_of_int64` | critic-4 |
-| `_out_of_int64` 가 보는 곳(메시지 `model_dump` 의 dict 값 · list · tuple)에 큰 정수 하나만 있어도 메타데이터 전체(Gemini thought signature 포함)를 버린다. 다음 호출에서 서명이 빠지는데, 실제 Gemini 가 받아 주는지는 확인하지 않았다 | `app/agent/graph.py` `select_tool` 의 `selection = AIMessage(content="", tool_calls=kept)` | critic-4 |
-| (참고) 직렬화할 수 없는 객체 · 순환 참조가 `additional_kwargs` 에 있으면 체크포인트 저장에서 500. 검사 중 예외가 나면 메타데이터를 지닌 메시지가 그대로 나간다 | `app/agent/graph.py` `select_tool` · `InMemorySaver` | critic-4 |
-| 64비트 밖 인자 때문에 걸러낸 호출은 `ToolMessage` 가 없어 LLM 이 모르고, `steps` 에도 남지 않는다 (`failures` 에만 남음) | `app/agent/graph.py` `select_tool` | critic-2 |
-| 요청 본문의 `#큰수`(예 : `#18446744073709551616 TCP 관련 글 찾아줘`)는 일반 질문이어도 400 이다. `#0 #큰수` 처럼 `#0` 뒤에 범위 밖 번호가 와도 400 이다 (`mode` 와 `post_id` 필드가 없거나 null 일 때). 코드 주석의 정책이며, 사용자 승인은 확인되지 않았다 | `app/agent/intent.py` `extract_post_id` · `app/ai_api.py` `agent_run` | critic-2 · critic-3 |
-| `post_id` 필드와 요청 본문의 글 번호가 다르면 필드를 따른다 (`{"request":"#3 글 댓글 요약해줘","post_id":1}` → #1 요약). `post_id` 가 null 이면 본문에서 추출한다 | `app/ai_api.py` `agent_run` | critic-1 |
-| "12번 게시글", "제12번 글", 전각 "#３" 같은 표기는 정규식으로 글 번호가 잡히지 않는다. 400 은 아니다. 댓글 요약인데 대상 번호를 끝내 얻지 못하면 `search_posts` 로 후보를 찾는다 (LLM 분류가 성공하면 모델이 번호를 따로 돌려줄 수는 있다) | `app/agent/intent.py` `_POST_NUMBER` | critic-2 |
-| 옛 형식 서명 사이드카는 tool 호출 위치로 매칭되므로, 호출 ID 기반 서명이 없고 옛 위치 기반 서명만 있을 때, 앞쪽 호출을 걸러내면 남은 호출에 앞 호출의 서명이 붙는다 (고정 버전 4.6.0 에서 합성 메시지로 재현됨, 문서 대조 검증 때). 실제 Gemini 응답에 이 형식이 오는지는 확인하지 않았다 | `langchain_google_genai` 와 `select_tool` 의 호출 걸러내기 | critic-3 |
-| 메시지 전체 검사의 회귀 테스트는 `content` · `additional_kwargs` · `response_metadata` · `usage_metadata` 의 한 단계 안 큰 정수를 본다 (`response_metadata` 안 더 깊은 중첩도 테스트하지 않는다). `example` · 정의 밖 추가 필드 · `usage_metadata` 중첩 케이스가 없어, 검사를 필드 목록 방식으로 되돌려도 테스트가 잡지 못할 수 있다 | `tests/test_agent_graph.py` `test_selection_with_huge_int_outside_tool_args_does_not_crash` | critic-4 |
-| 글쓰기 화면의 "실패한 단계" 표시(`ai-check-failures`)는 JS 테스트가 확인하지 않는다. `tests/test_new_check.js` 는 제안 적용, 재점검 중 · 요청 실패 시 제안 비우기와 버튼 잠금, 오류 문구, 추천 태그가 없을 때 버튼 상태를 본다 | `static/js/new.js` `showCheck` · `tests/test_new_check.js` | critic-1 |
+| 옛 형식 위치 기반 서명 블록은 호출을 걸러낼 때 빼지만, 실제 Gemini 응답에 이 형식이 오는지는 확인하지 않았다 | `app/agent/graph.py` `_checkpoint_selection` | 실제 응답으로 재현할 방법이 없다 (가짜 모델로만 확인) |
+| 저장할 수 없는 필드를 버린 메시지 · 서명이 빠진 기록을 실제 Gemini 가 받아 주는지 확인하지 않았다 | `app/agent/graph.py` `_checkpoint_selection` | 실제 API 에서 그런 응답을 만들 수 없다 |
+| 관련 글 상세 조회(과제 10절 4단계)는 보장이 아니다. LLM 이 다른 본문으로 `detect_duplicate` 를 다시 불러 후보가 바뀌거나, 후보가 2개 이상일 때 `get_post` 의 마지막 1회 몫을 둘째 후보가 가져가면 첫 관련 글의 `comment_count` 가 null 일 수 있다 (가짜 모델 퍼즈 max_steps=6 check 360회 중 6회) | `app/agent/graph.py` `_related_ids` · `execute_calls` | 중복 판단 · 관련 글 목록 · 제목 · 태그는 나오고 댓글 수만 빠진다. 마감 안에 다시 설계하지 않았다 (critic-8 N1') |
+| `detect_duplicate` 가 끝내 실패하면 관련 글 조회 몫 예약과 `get_post` 차단이 헛돌고, 그 차단 문구가 `failures` 에 하나 더 쌓인다 | `app/agent/graph.py` `select_tool` · `execute_calls` | 결과는 같고 표시만 늘어난다 (critic-8 N2') |
+| 단계 예약 때문에 막은 호출(`… 몫을 남기기 위해 호출 차단`)과 최대 반복 문구는 결과가 완전해도 "실패한 단계" 로 보인다 | `app/agent/graph.py` `execute_calls` · `record_results` | 내부 가드레일 기록이라 실패와 구분하지 않았다 (critic-8 N3') |
+| 실패한 `rag_ask` 를 규칙으로 다시 부르느라 한 단계를 먼저 쓴다. `max_steps` 가 2 이하면 `search_posts` 후보 대체가 빠진다 (기본 6 에서는 실행) | `app/agent/graph.py` `compose` | API 는 6 고정이라 사용자 영향이 없다 |
+| 분류 LLM 이 0 이나 음수 글 번호를 돌려주는 경우는 검사하지 않는다 (큰 쪽만 검사, `RouteDecision` 의 `ge=1` 이 막는다) | `app/agent/intent.py` `route` | 구조화 출력 검증에서 먼저 걸린다 |
 
-검증하지 못한 범위 (검증 보고에 적힌 것) : 실제 Gemini 의 큰 정수 응답 여부, 서명이 빠진 기록을 실제 API 가 받는지, classify · compose 의 구조화 출력 경로의 메시지 메타데이터.
+검증하지 못한 범위 : 실제 Gemini 의 병렬 tool 호출 개수 · 메시지 id · 큰 정수 응답 여부, classify · compose 의 구조화 출력 경로의 메시지 메타데이터.
 
 ## 설계 · 계획 문서
 
