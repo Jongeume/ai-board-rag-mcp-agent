@@ -2,7 +2,7 @@
 
 과제 원본 : `D:/ObsidianVaults/크래프톤정글/주차 학습/16주차/W16 과제요구사항.md` (11절 1주 진행 흐름 기준으로 Day 를 나눴다)
 
-작은 게시판(Flask + SQLite + HTML/JS) 위에 RAG(Chroma + Gemini 임베딩) · MCP(FastMCP tool 5개) · Agent(LangGraph `StateGraph`)를 붙였다. 글쓰기 화면의 **AI로 점검** 이 통합 시나리오다. Agent 가 MCP tool 을 골라 부른다. 실행기는 유형별 필수 tool 몫의 단계를 예약하고, LLM 이 고른 호출이 남지 않으면 조건에 따라 규칙 호출을 만든다. 규칙만으로 가면 `detect_duplicate` → `suggest_tags` → 관련 글 `get_post` 순서이고, LLM 이 고르면 호출과 순서가 달라질 수 있다. 초안 tool `detect_duplicate` · `suggest_tags` 는 RAG 의 임베딩과 Chroma 검색을 다시 쓴다 (RAG 질의응답 `rag_ask` 는 게시판 질문 유형에서 쓴다).
+작은 게시판(Flask + SQLite + HTML/JS) 위에 RAG(Chroma + Gemini 임베딩) · MCP(FastMCP tool 5개) · Agent(LangGraph `StateGraph`)를 붙였다. 글쓰기 화면의 **AI로 점검** 이 통합 시나리오다. Agent 가 MCP tool 을 골라 부른다. 실행기는 유형별 필수 tool 몫의 단계를 예약하고, LLM 이 고른 호출이 남지 않으면 조건에 따라 규칙 호출을 만든다. 규칙만으로 가면 `detect_duplicate` → `suggest_tags` 순서이고 문턱을 넘은 미처리 관련 글이 있으면 뒤에 `get_post` 를 붙이며, LLM 이 고르면 호출과 순서가 달라질 수 있다. 초안 tool `detect_duplicate` · `suggest_tags` 는 RAG 의 임베딩과 Chroma 검색을 다시 쓴다 (RAG 질의응답 `rag_ask` 는 게시판 질문 유형에서 쓴다).
 
 ## Day 문서
 
@@ -205,7 +205,7 @@ node --test tests/test_new_check.js
 |---|---|---|
 | 옛 형식 위치 기반 서명 블록은 호출을 걸러낼 때 빼지만, 실제 Gemini 응답에 이 형식이 오는지는 확인하지 않았다 | `app/agent/graph.py` `_checkpoint_selection` | 가짜 모델로 확인했으며 실제 Gemini 응답으로는 재현하지 않았다 |
 | 저장할 수 없는 필드를 버린 메시지 · 서명이 빠진 기록을 실제 Gemini 가 받아 주는지 확인하지 않았다 | `app/agent/graph.py` `_checkpoint_selection` | 실제 Gemini 응답으로 재현한 기록이 없다 (가짜 모델로만 확인) |
-| 관련 글 상세 조회(과제 10절 4단계)는 보장이 아니다. LLM 이 다른 본문으로 `detect_duplicate` 를 다시 불러 후보가 바뀌거나, 후보가 2개 이상일 때 `get_post` 의 마지막 1회 몫을 둘째 후보가 가져가면 첫 관련 글의 `comment_count` 가 null 일 수 있다 (critic-8 이 가짜 모델 무작위 퍼즈에서 재현, 보고서 `critic-8.md` 3-3절) | `app/agent/graph.py` `_related_ids` · `execute_calls` | 중복 판단 · 관련 글 목록 · 제목 · 태그는 나온다. 첫 관련 글의 댓글 수가 빠지고, 상세 조회가 상한에 걸리면 차단 이유와 최대 반복 문구도 "실패한 단계" 에 표시될 수 있다. 마감 안에 다시 설계하지 않았다 (critic-8 N1') |
+| 관련 글 상세 조회(과제 10절 4단계)는 보장이 아니다. 마지막 단계에서 `detect_duplicate` 가 다시 불려 중복 후보가 바뀌거나, 후보가 2개 이상일 때 둘째 후보의 조회가 `get_post` 상한의 마지막 몫을 쓰면 첫 관련 글의 `comment_count` 가 null 일 수 있다 (앞의 경우는 critic-8 무작위 퍼즈 3-3절, 뒤의 경우는 critic-8 4절 N1' 2번에서 재현) | `app/agent/graph.py` `_related_ids` · `execute_calls` | 중복 판단 · 관련 글 목록 · 제목 · 태그는 나온다. 첫 관련 글의 댓글 수가 빠지고, 상세 조회가 상한에 걸리면 차단 이유와 최대 반복 문구도 "실패한 단계" 에 표시될 수 있다. 마감 안에 다시 설계하지 않았다 (critic-8 N1') |
 | `detect_duplicate` 가 끝내 실패하면 관련 글 조회 몫 예약과 `get_post` 차단이 헛돈다. 선택 단계에서는 예약 때문에 LLM 호출이 잘릴 수 있고 (잘린 호출은 `steps` · `failures` 에 남지 않는다), 실행 단계에서 상세 조회 몫 때문에 `get_post` 를 차단하면 그 이유가 `failures` 에 남는다 | `app/agent/graph.py` `select_tool` · `execute_calls` | 조회할 관련 글이 없는 경로라 마감 안에 다시 설계하지 않았다 (critic-8 N2') |
 | 단계 예약 때문에 막은 호출(`… 몫을 남기기 위해 호출 차단`)과 최대 반복 문구는 결과가 완전해도 "실패한 단계" 로 보인다 | `app/agent/graph.py` `execute_calls` · `record_results` | 내부 가드레일 기록이라 실패와 구분하지 않았다 (critic-8 N3') |
 | LLM 이 고른 `rag_ask` 가 실패하면 조건에 따라 규칙으로 한 번 다시 시도하느라 한 단계를 먼저 쓴다 (규칙 시도가 실패하면 다시 시도하지 않는다). 작은 `max_steps` 에서는 단계가 남지 않아 `compose` 의 `search_posts` 후보 대체가 빠질 수 있다. 대체 검색은 `rag_ask` · `search_posts` 가 모두 성공하지 않았고 단계와 검색 핵심어가 남아 있을 때만 시도한다 | `app/agent/graph.py` `compose` | API 는 `max_steps` 6 고정이다 |

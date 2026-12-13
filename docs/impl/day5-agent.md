@@ -147,9 +147,9 @@ flowchart TD
     G -->|"아니오"| H["메시지 id 가 이미 있으면 새 id, 이미 있는 실패 문구는 빼기"]
 ```
 
-- 단계 예약 : 남은 단계에서 `pending` 수(필수 tool 마다 규칙 재시도 한 번 몫)와 `detail_reserve`(0 또는 1)를 뺀 만큼만 LLM 호출을 실행한다 (0 아래로는 내려가지 않는다). LLM 이 다른 tool 을 여러 개 몰아 넣거나 같은 tool 만 반복해도, 필수 tool 과 관련 글 조회를 규칙으로 시도할 단계가 남는다. 예산에서 잘린 LLM 호출은 실행하지 않으며 `steps` · `failures` 에도 남지 않는다.
+- 단계 예약 : 남은 단계에서 `pending` 수(필수 tool 마다 규칙 재시도 한 번 몫)와 `detail_reserve`(0 또는 1)를 뺀 만큼만 LLM 호출을 실행한다 (0 아래로는 내려가지 않는다). LLM 이 다른 tool 을 여러 개 몰아 넣거나 같은 tool 만 반복해도, 필수 tool 과 (선택 시점에 미처리 관련 글이 있거나 중복 결과가 아직 없으면) 관련 글 조회를 규칙으로 시도할 단계가 남는다. 예약은 선택 시점의 후보 상태 기준이라, 마지막 단계에서 `detect_duplicate` 가 다시 불려 후보가 바뀌면 새 후보를 조회할 단계가 없을 수 있다. 예산에서 잘린 LLM 호출은 실행하지 않으며 `steps` · `failures` 에도 남지 않는다.
 - 규칙 호출은 LLM 이 고른 호출이 남지 않았고 `pending` 이 있거나 `check_draft` 일 때 만든다 (LLM 이 tool 없이 끝내려 하거나, 모델 없음 · 예외, 단계 예약으로 모두 잘림). 미처리 관련 글 번호가 있을 때만 상세 `get_post` 를 뒤에 붙이고, 만든 호출은 남은 단계만큼만 실행한다. 필수 tool 마다 규칙 시도는 한 번이라(`_rule_attempts`), 규칙 재시도도 실패하면 더 부르지 않는다.
-- `continuing` : 직전 `steps` 항목이 `source="rules"` 인 `detect_duplicate` 이면 LLM 을 건너뛰고 바로 규칙 호출을 만든다.
+- `continuing` : `check_draft` 이고 직전 `steps` 항목이 `source="rules"` 인 `detect_duplicate` 이면 LLM 을 건너뛰고 바로 규칙 호출을 만든다.
 - `_rule_calls` 가 만드는 호출
 	- `check_draft` 에서 `detect_duplicate` 가 `pending` 이면 : `detect_duplicate` 하나만. 관련 글 번호는 그 결과가 있어야 알 수 있기 때문이다.
 	- 그 밖 : `pending` 필수 tool 을 먼저, 그다음 아직 조회하지 않은 관련 글의 `get_post` (예산이 모자라면 필수 tool 이 먼저 남는다)
@@ -255,7 +255,7 @@ sequenceDiagram
         end
     end
     Note over G: 루프가 끝나면 compose 로
-    Note over G,M: 규칙만으로 가면 detect_duplicate → suggest_tags → 관련 글 get_post 순서다.<br/>LLM 이 고르면 실행되는 호출과 순서가 달라진다 (시연 로그 : detect_duplicate · suggest_tags · get_post)
+    Note over G,M: 규칙만으로 가면 detect_duplicate → suggest_tags 순서이고, 문턱을 넘은 미처리 관련 글이 있으면 뒤에 get_post 를 붙인다.<br/>LLM 이 고르면 실행되는 호출과 순서가 달라진다 (시연 로그 : detect_duplicate · suggest_tags · get_post)
     alt 채팅 모델 있음
         G->>L: ComposeOut (개선 제목 · 안내문). 실패하면 대체 제목 · 규칙 문장 + failures
     else 모델 없음
