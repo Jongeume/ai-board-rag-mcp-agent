@@ -29,10 +29,64 @@ def tool_calls(*calls):
     ])
 
 
+def search_calls(count):
+    keywords = ["프로세스", "RAG", "TCP", "BFS", "회고"]
+    return [(f"search-{i}", "search_posts", {"keyword": keyword}) for i, keyword in enumerate(keywords[:count])]
+
+
 def run_graph_script(ctx, *responses, intent=None, request="게시판 요청", draft=None, mode=None, post_id=None):
     decisions = [] if mode == "check" else [{"intent": intent}]
     model = FakeToolModel(messages=iter([*decisions, *responses]))
     return asyncio.run(run_graph(request, draft, mode, post_id, ctx, model)), model
+
+
+def test_check_draft_reserves_retries_and_details_when_model_fills_budget(ctx):
+    draft = {"body": SAMPLE_POSTS[0]["body"]}
+    state, _ = run_graph_script(ctx, tool_calls(
+        ("bad-dup", "detect_duplicate", {"title": "x"}),
+        ("bad-tags", "suggest_tags", {"title": "x"}),
+        *search_calls(4),
+    ), "끝", {"improved_title": "새 제목", "message": "점검했습니다."}, mode="check", draft=draft)
+
+    assert state["step_count"] <= 6
+    assert state["result"]["duplicate"] is not None
+    assert state["result"]["suggested_tags"]
+    assert "get_post" in state["tools_used"]
+    assert state["result"]["related_posts"][0]["comment_count"] == 1
+    assert [(step["tool"], step["source"], step["ok"]) for step in state["steps"]
+            if step["tool"] in ("detect_duplicate", "suggest_tags")] == [
+        ("detect_duplicate", "llm", False), ("suggest_tags", "llm", False),
+        ("detect_duplicate", "rules", True), ("suggest_tags", "rules", True),
+    ]
+
+
+def test_writing_help_reserves_retry_when_model_fills_budget(ctx):
+    draft = {"body": SAMPLE_POSTS[1]["body"]}
+    state, _ = run_graph_script(ctx, tool_calls(
+        ("bad-tags", "suggest_tags", {"title": "x"}), *search_calls(5),
+    ), "끝", {"improved_title": "새 제목", "message": "점검했습니다."}, intent="writing_help", draft=draft)
+
+    assert state["step_count"] <= 6
+    assert "RAG" in state["result"]["suggested_tags"]
+    assert [(step["source"], step["ok"]) for step in state["steps"] if step["tool"] == "suggest_tags"] == [
+        ("llm", False), ("rules", True),
+    ]
+
+
+def test_thread_summary_reserves_retries_when_model_fills_budget(ctx):
+    state, _ = run_graph_script(ctx, tool_calls(
+        ("wrong-get", "get_post", {"post_id": 2}),
+        ("wrong-sum", "summarize_thread", {"post_id": 2}),
+        *search_calls(4),
+    ), intent="thread_summary", post_id=1)
+
+    assert state["step_count"] <= 6
+    assert state["result"] == {"post": SAMPLE_POSTS[0], "summary": "가짜 답변"}
+    assert [(step["tool"], step["source"], step["ok"]) for step in state["steps"]
+            if step["tool"] in ("get_post", "summarize_thread")] == [
+        ("get_post", "llm", False), ("summarize_thread", "llm", False),
+        ("get_post", "rules", True), ("summarize_thread", "rules", True),
+    ]
 
 
 def last_line(answer):

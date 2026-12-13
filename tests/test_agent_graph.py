@@ -33,10 +33,10 @@ def tool_calls(*calls):
     ])
 
 
-def run(ctx, *responses, intent="thread_summary", request="게시판 요청", draft=None, mode=None, **kwargs):
+def run(ctx, *responses, intent="thread_summary", request="게시판 요청", draft=None, mode=None, post_id=None, **kwargs):
     decisions = [] if mode == "check" else [{"intent": intent}]
     model = FakeToolModel(messages=iter([*decisions, *responses]))
-    state = asyncio.run(run_graph(request, draft, mode, None, ctx, model, **kwargs))
+    state = asyncio.run(run_graph(request, draft, mode, post_id, ctx, model, **kwargs))
     return state, model
 
 
@@ -113,13 +113,13 @@ def test_per_tool_limit_and_tools_used_order(ctx):
         ("over-budget", "search_posts", {"keyword": "TCP"}),
     ), intent="rag_qa")
     assert state["tools_used"] == ["get_post", "rag_ask"]
-    assert state["step_count"] == len(state["steps"]) == 6
+    assert state["step_count"] == len(state["steps"]) == 5
     assert state["failures"][0] == "get_post: tool 별 상한(3회) 차단: get_post"
     assert [entry["tool"] for entry in read_jsonl(ctx.tool_log_path)] == [
         "get_post", "get_post", "get_post",
     ]
     assert [message.tool_call_id for message in state["messages"] if isinstance(message, ToolMessage)] == [
-        "get-1", "ask", "get-2", "get-3", "get-4", "missing",
+        "get-1", "ask", "get-2", "get-3", "get-4",
     ]
 
 
@@ -217,7 +217,7 @@ def test_unsuccessful_rules_supplement_is_attempted_once(ctx, tmp_path):
     assert (step["tool"], step["source"], step["ok"]) == ("suggest_tags", "rules", False)
 
 
-def test_failed_required_tool_is_retried_once_even_with_same_args(ctx, monkeypatch):
+def test_failed_required_tool_is_retried_once_even_with_same_args(ctx, app, monkeypatch):
     body = SAMPLE_POSTS[0]["body"]
     attempts = []
 
@@ -229,11 +229,33 @@ def test_failed_required_tool_is_retried_once_even_with_same_args(ctx, monkeypat
     monkeypatch.setitem(registry._TOOLS, "suggest_tags", replace(spec, handler=failed_tags))
     state, _ = run(ctx, tool_calls(("tags", "suggest_tags", {"body": body})), "끝",
                    tool_calls(("tags-again", "suggest_tags", {"body": "새 인자"})),
+                   {"improved_title": "새 제목", "message": "점검했습니다."},
                    intent="writing_help", draft={"body": body})
 
     assert attempts == [body, body]
     assert [(step["source"], step["ok"]) for step in state["steps"]] == [("llm", False), ("rules", False)]
     assert state["step_count"] == len(state["steps"]) == 2
+    assert state["failures"] == ["suggest_tags: 태그 생성 실패"] * 2
+    selections = [entry for entry in read_jsonl(app.config["AGENT_LOG_PATH"]) if entry["node"] == "select_tool"]
+    assert selections[-1]["tools"] == []
+    assert selections[-1]["skipped_tools"] == ["suggest_tags"]
+
+
+def test_step_limit_reports_missing_required_tool_even_without_tool_errors(ctx):
+    state, _ = run(ctx, "끝", intent="thread_summary", post_id=1, max_steps=1)
+
+    assert state["step_count"] == 1
+    assert state["tools_used"] == ["get_post"]
+    assert state["failures"] == ["최대 반복(1회)에 도달해 멈췄습니다"]
+
+
+def test_step_limit_does_not_report_failure_when_all_required_tools_succeed(ctx):
+    state, _ = run(ctx, "끝", {"improved_title": "새 제목", "message": "점검했습니다."},
+                   intent="writing_help", draft={"body": SAMPLE_POSTS[1]["body"]}, max_steps=1)
+
+    assert state["step_count"] == 1
+    assert state["tools_used"] == ["suggest_tags"]
+    assert state["failures"] == []
 
 
 def test_failed_required_tool_keeps_retry_budget_when_model_keeps_calling_it(ctx):
@@ -275,19 +297,20 @@ def test_check_draft_prioritizes_tags_when_one_step_remains(ctx):
     assert state["failures"] == []
 
 
-def test_check_draft_keeps_both_required_tools_in_overlong_selection(ctx):
+@pytest.mark.parametrize(("max_steps", "source"), [(2, "rules"), (5, "llm")])
+def test_check_draft_keeps_both_required_tools_in_overlong_selection(ctx, max_steps, source):
     body = SAMPLE_POSTS[0]["body"]
     state, _ = run(ctx, tool_calls(
         ("search", "search_posts", {"keyword": "프로세스"}),
         ("duplicate", "detect_duplicate", {"body": body}),
         ("duplicate-again", "detect_duplicate", {"body": "다른 본문"}),
         ("tags", "suggest_tags", {"body": body}),
-    ), mode="check", draft={"body": body}, max_steps=2)
+    ), mode="check", draft={"body": body}, max_steps=max_steps)
 
-    assert [(step["tool"], step["source"]) for step in state["steps"]] == [
-        ("detect_duplicate", "llm"), ("suggest_tags", "llm"),
+    assert [(step["tool"], step["source"]) for step in state["steps"][:2]] == [
+        ("detect_duplicate", source), ("suggest_tags", source),
     ]
-    assert state["step_count"] == 2
+    assert [step["tool"] for step in state["steps"][2:]] == (["get_post"] if max_steps == 5 else [])
 
 
 def test_rag_ask_returns_answer_question_json(ctx):
@@ -416,7 +439,7 @@ def test_selection_drops_positional_signatures_when_first_call_is_filtered(ctx, 
         ],
     )
 
-    state, _ = run(ctx, selection, intent="rag_qa", request="프로세스 글 찾아줘", max_steps=1)
+    state, _ = run(ctx, selection, intent="rag_qa", request="프로세스 글 찾아줘", max_steps=2)
 
     kept = next(m for m in state["messages"] if isinstance(m, AIMessage) and m.tool_calls)
     assert [call["id"] for call in kept.tool_calls] == ["required"]

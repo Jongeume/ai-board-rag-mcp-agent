@@ -80,11 +80,9 @@ def _budget_calls(calls, required, pending, attempted, remaining, detail_reserve
     for index, call in enumerate(calls):
         if call["name"] in pending and call["name"] not in attempted:
             first_attempts.setdefault(call["name"], index)
-    # A model call can use a first attempt, but it must leave room for a rule retry.
-    budget = remaining - (len(pending) - len(first_attempts))
-    limit = max(0, budget - detail_reserve, min(budget, len(first_attempts)))
+    # Reserve rule retries for every pending tool, including those the model first attempts now.
+    limit = max(0, remaining - len(pending) - detail_reserve)
     needed = set(first_attempts.values())
-    # First attempts for required tools take priority over related post details.
     prioritized = sorted(range(len(calls)), key=lambda i: (i not in needed, calls[i]["name"] not in required))
     return [calls[i] for i in sorted(prioritized[:limit])]
 
@@ -247,6 +245,7 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=6, *, checkpointer=Non
         failures = []
         selection = AIMessage(content="")
         kept = []
+        skipped_tools = []
         if not continuing:
             try:
                 if model is None:
@@ -271,6 +270,7 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=6, *, checkpointer=Non
                     failures.append(f"tool 선택 LLM 실패 ({name}): {reason}")
                 for call in response.tool_calls:
                     if call["name"] in failed_rules:
+                        skipped_tools.append(call["name"])
                         continue
                     args = call["args"]
                     if _out_of_int64(args):
@@ -320,7 +320,7 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=6, *, checkpointer=Non
         failures = [failure for i, failure in enumerate(failures)
                     if failure not in state["failures"] and failure not in failures[:i]]
         _log(state, "select_tool", source=source, tools=[call["name"] for call in selection.tool_calls],
-             supplemented_tools=supplemented_tools)
+             supplemented_tools=supplemented_tools, skipped_tools=skipped_tools)
         return {"messages": [selection], "failures": failures}
 
     async def execute_calls(state, calls, *, source):
@@ -386,7 +386,9 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=6, *, checkpointer=Non
                 failures.append(f"{name}: {summary}")
             elif name not in tools_used:
                 tools_used.append(name)
-        if step_count >= max_steps and (state["failures"] or failures):
+        if step_count >= max_steps and (
+            state["failures"] or failures or any(name not in tools_used for name in _required(state))
+        ):
             failures.append(f"최대 반복({max_steps}회)에 도달해 멈췄습니다")
         _log(state, "check_result", step_count=step_count)
         return {"steps": steps, "failures": failures, "tools_used": tools_used}
