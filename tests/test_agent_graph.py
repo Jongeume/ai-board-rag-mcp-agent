@@ -93,7 +93,6 @@ def test_repeat_calls_are_blocked_and_count_toward_six_steps(ctx):
     assert [step["ok"] for step in state["steps"]] == [True, False, False, False, False, True]
     assert state["tools_used"] == ["get_post", "search_posts"]
     assert state["failures"] == ["get_post: 같은 호출 반복 차단: get_post"] * 4 + [
-        "필수 tool 미호출로 규칙 보충: search_posts",
         "최대 반복(6회)에 도달해 멈췄습니다",
         "게시글 번호가 필요합니다",
     ]
@@ -125,8 +124,8 @@ def test_per_tool_limit_and_tools_used_order(ctx):
 
 
 @pytest.mark.parametrize(("keywords", "max_steps", "block_reason"), [
-    (["TCP"], 3, "같은 호출 반복 차단: search_posts"),
-    (["DNS", "RAG", "BFS"], 5, "tool 별 상한(3회) 차단: search_posts"),
+    (["TCP"], 4, "같은 호출 반복 차단: search_posts"),
+    (["DNS", "RAG", "BFS"], 6, "tool 별 상한(3회) 차단: search_posts"),
 ])
 def test_compose_fallback_shares_attempt_limits(ctx, monkeypatch, keywords, max_steps, block_reason):
     searched = []
@@ -145,6 +144,8 @@ def test_compose_fallback_shares_attempt_limits(ctx, monkeypatch, keywords, max_
     assert searched == keywords
     assert state["step_count"] == len(state["steps"]) == max_steps
     assert state["call_counts"]["search_posts"] == len(keywords)
+    retry = state["steps"][-2]
+    assert (retry["tool"], retry["source"], retry["ok"]) == ("rag_ask", "rules", False)
     assert state["steps"][-1] == {
         "n": max_steps, "tool": "search_posts", "args": {"keyword": "TCP"},
         "ok": False, "source": "rules", "summary": block_reason,
@@ -160,14 +161,17 @@ def test_compose_fallback_shares_attempt_limits(ctx, monkeypatch, keywords, max_
     assert state["failures"][-1] in footer
 
 
-@pytest.mark.parametrize("max_steps", [1, 2])
+@pytest.mark.parametrize("max_steps", [1, 2, 3])
 def test_compose_fallback_respects_max_steps(ctx, max_steps):
     ctx = replace(ctx, index_path=Path(ctx.index_path) / "missing")
     state, _ = run(ctx, tool_calls(("ask", "rag_ask", {"question": "TCP 찾아줘"})), "끝",
                    intent="rag_qa", request="TCP 찾아줘", max_steps=max_steps)
 
     assert state["step_count"] == len(state["steps"]) == max_steps
-    assert state["tools_used"] == (["search_posts"] if max_steps == 2 else [])
+    assert [step["tool"] for step in state["steps"]] == ["rag_ask"] * min(max_steps, 2) + (
+        ["search_posts"] if max_steps == 3 else []
+    )
+    assert state["tools_used"] == (["search_posts"] if max_steps == 3 else [])
     entries = read_jsonl(ctx.tool_log_path) if Path(ctx.tool_log_path).exists() else []
     assert [entry["tool"] for entry in entries] == state["tools_used"]
     assert state["failures"][-1] == f"최대 반복({max_steps}회)에 도달해 멈췄습니다"
@@ -199,7 +203,7 @@ def test_rules_supplement_writing_help(ctx, first_response):
     step, = state["steps"]
     assert step["source"] == "rules"
     assert step["args"] == draft
-    expected = ["필수 tool 미호출로 규칙 보충: suggest_tags", "tool 선택 LLM 실패: 그다음 모델 오류"]
+    expected = ["tool 선택 LLM 실패: 그다음 모델 오류"]
     if isinstance(first_response, RuntimeError):
         expected.insert(0, "tool 선택 LLM 실패: 가짜 모델 오류")
     assert state["failures"][:len(expected)] == expected
@@ -211,13 +215,41 @@ def test_unsuccessful_rules_supplement_is_attempted_once(ctx, tmp_path):
     state, _ = run(ctx, "끝", "역시 끝", intent="writing_help")
     step, = state["steps"]
     assert (step["tool"], step["source"], step["ok"]) == ("suggest_tags", "rules", False)
-    assert state["supplemented"] is True
+
+
+def test_failed_required_tool_is_retried_once_even_with_same_args(ctx, monkeypatch):
+    body = SAMPLE_POSTS[0]["body"]
+    attempts = []
+
+    def failed_tags(inputs, _ctx):
+        attempts.append(inputs.body)
+        raise llm.LLMError("태그 생성 실패")
+
+    spec = registry._TOOLS["suggest_tags"]
+    monkeypatch.setitem(registry._TOOLS, "suggest_tags", replace(spec, handler=failed_tags))
+    state, _ = run(ctx, tool_calls(("tags", "suggest_tags", {"body": body})), "끝",
+                   tool_calls(("tags-again", "suggest_tags", {"body": "새 인자"})),
+                   intent="writing_help", draft={"body": body})
+
+    assert attempts == [body, body]
+    assert [(step["source"], step["ok"]) for step in state["steps"]] == [("llm", False), ("rules", False)]
+    assert state["step_count"] == len(state["steps"]) == 2
+
+
+def test_failed_required_tool_keeps_retry_budget_when_model_keeps_calling_it(ctx):
+    responses = [tool_calls((f"bad-{i}", "suggest_tags", {"title": f"bad-{i}"})) for i in range(8)]
+    state, _ = run(ctx, *responses, intent="writing_help", draft={"body": SAMPLE_POSTS[1]["body"]})
+
+    assert state["step_count"] <= 6
+    attempts = [step for step in state["steps"] if step["source"] == "rules"]
+    assert [(step["tool"], step["ok"]) for step in attempts] == [("suggest_tags", True)]
 
 
 @pytest.mark.parametrize("min_score", [0.0, 0.55])
-def test_check_draft_supplements_related_posts_and_tags(ctx, min_score):
+def test_check_draft_supplements_related_posts_and_tags(ctx, app, min_score):
     ctx = replace(ctx, min_score=min_score)
-    state, _ = run(ctx, "끝", mode="check", draft={"body": SAMPLE_POSTS[0]["body"]})
+    state, _ = run(ctx, "끝", "끝", {"improved_title": "새 제목", "message": "점검했습니다."},
+                   mode="check", draft={"body": SAMPLE_POSTS[0]["body"]})
     assert state["tools_used"] == ["detect_duplicate", "suggest_tags", "get_post"]
     messages = [message for message in state["messages"] if isinstance(message, ToolMessage)]
     candidates = tool_result(messages[0])["result"]["candidates"]
@@ -225,15 +257,22 @@ def test_check_draft_supplements_related_posts_and_tags(ctx, min_score):
     assert len(expected_ids) == (2 if min_score == 0 else 1)
     assert [step["args"]["post_id"] for step in state["steps"] if step["tool"] == "get_post"] == expected_ids
     assert all(step["source"] == "rules" and step["ok"] for step in state["steps"])
+    assert state["failures"] == []
+    entries = read_jsonl(app.config["AGENT_LOG_PATH"])
+    assert [entry["supplemented_tools"] for entry in entries
+            if entry["node"] == "select_tool" and entry["source"] == "rules"] == [
+        ["detect_duplicate"], ["suggest_tags", *(["get_post"] * len(expected_ids))],
+    ]
 
 
 def test_check_draft_prioritizes_tags_when_one_step_remains(ctx):
-    state, _ = run(ctx, "끝", mode="check", draft={"body": SAMPLE_POSTS[0]["body"]}, max_steps=2)
+    state, _ = run(ctx, "끝", {"improved_title": "새 제목", "message": "점검했습니다."},
+                   mode="check", draft={"body": SAMPLE_POSTS[0]["body"]}, max_steps=2)
 
     assert state["tools_used"] == ["detect_duplicate", "suggest_tags"]
     assert state["step_count"] == len(state["steps"]) == 2
     assert all(step["source"] == "rules" for step in state["steps"])
-    assert "필수 tool 미호출로 규칙 보충: suggest_tags" in state["failures"]
+    assert state["failures"] == []
 
 
 def test_check_draft_keeps_both_required_tools_in_overlong_selection(ctx):

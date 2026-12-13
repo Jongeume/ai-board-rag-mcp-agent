@@ -5,7 +5,7 @@ import pytest
 from langchain_core.messages import AIMessage
 
 from app import llm
-from app.agent import chat_model, run
+from app.agent import chat_model, graph, run
 from app.db import REPO_ROOT
 from app.rag import embeddings
 from tests.fakes import FakeToolModel, SAMPLE_POSTS, fake_embed, fake_generate_factory, make_index, seed_sample_posts
@@ -122,10 +122,9 @@ def test_agent_run_reports_invalid_tool_call_and_recovers(client, board, monkeyp
     data = response.get_json()
     assert data["result"] == {"post": SAMPLE_POSTS[0], "summary": "가짜 답변"}
     assert all(step["source"] == "rules" for step in data["steps"])
-    failure, supplement = data["failures"]
+    failure, = data["failures"]
     assert "summarize_thread" in failure
     assert "JSON 구문 오류" in failure and "닫는 괄호 누락" in failure
-    assert supplement == "필수 tool 미호출로 규칙 보충: get_post, summarize_thread"
     assert "JSON 구문 오류 닫는 괄호 누락" in data["answer"].splitlines()[-1]
 
 
@@ -159,7 +158,6 @@ def test_agent_run_accepts_sqlite_id_edges(client, board, monkeypatch, post_id):
     assert [step["ok"] for step in data["steps"]] == [post_id == 1] * 2
     if post_id != 1:
         assert data["failures"] == [
-            "필수 tool 미호출로 규칙 보충: get_post, summarize_thread",
             "get_post: 게시글을 찾을 수 없습니다", "summarize_thread: 게시글을 찾을 수 없습니다",
         ]
 
@@ -249,11 +247,12 @@ def test_agent_run_reserves_steps_for_required_tools(client, board, monkeypatch,
     assert required <= set(data["tools_used"])
     assert 0 < len(data["steps"]) <= 6
     assert all(step["source"] == "rules" for step in data["steps"] if step["tool"] in required)
-    assert any(failure.startswith("필수 tool 미호출로 규칙 보충: ") for failure in data["failures"])
     if intent == "check_draft":
         result = data["result"]
+        assert "get_post" in data["tools_used"]
         assert result["duplicate"] is not None
         assert result["related_posts"][0]["post_id"] == 1
+        assert result["related_posts"][0]["comment_count"] == 1
         assert result["improved_title"] == draft["title"]
         assert "운영체제" in result["suggested_tags"]
 
@@ -308,6 +307,28 @@ def test_agent_run_rejects_unserializable_llm_tool_args(client, board, monkeypat
     data = response.get_json()
     assert [step["args"] for step in data["steps"] if step["tool"] == "get_post"] == [{"post_id": 2}]
     assert any(failure.startswith("tool 선택 LLM 실패 (get_post): ") for failure in data["failures"])
+
+
+def test_agent_run_keeps_other_calls_after_checkpoint_value_error(client, board, monkeypatch):
+    serialize = graph._checkpoint_serializer.dumps_typed
+
+    def reject_bad_call(message):
+        if any(call["id"] == "bad" for call in message.tool_calls):
+            raise ValueError("체크포인트에 저장할 수 없는 호출")
+        return serialize(message)
+
+    monkeypatch.setattr(graph._checkpoint_serializer, "dumps_typed", reject_bad_call)
+    use_model(monkeypatch, FakeToolModel(messages=iter([
+        {"intent": "rag_qa"},
+        tool_calls(("bad", "get_post", {"post_id": 1}), ("ok", "get_post", {"post_id": 2})),
+    ])))
+
+    response = post(client, request="프로세스 스레드 글 찾아줘")
+
+    assert response.status_code == 200
+    data = response.get_json()
+    assert [step["args"] for step in data["steps"] if step["tool"] == "get_post"] == [{"post_id": 2}]
+    assert "tool 선택 LLM 실패 (get_post): 인자를 체크포인트에 저장할 수 없습니다" in data["failures"]
 
 
 @pytest.mark.parametrize(("field", "value"), [

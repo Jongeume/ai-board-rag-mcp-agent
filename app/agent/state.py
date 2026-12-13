@@ -33,6 +33,5 @@ class AgentState(TypedDict, total=False):
     call_counts: dict[str, int]
     seen_calls: set[tuple[str, str]]
     step_count: int
-    supplemented: bool
     result: dict
     answer: str

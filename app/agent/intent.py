@@ -73,7 +73,7 @@ def extract_keyword(request: str) -> str | None:
             continue
         if word and word[-1] in _PARTICLES:
             word = word[:-1]
-        if len(word) > 1 and word not in _STOP_WORDS:
+        if len(word) > 1 and word not in _STOP_WORDS and not re.fullmatch(r"#\d+", word):
             tokens.append(word)
     return max(tokens, key=len)[:100] if tokens else None
 

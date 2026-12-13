@@ -106,9 +106,22 @@ def test_failed_duplicate_check_has_no_recommendation(ctx, tmp_path):
     assert state["result"]["duplicate"] is None
     assert state["result"]["recommendation"] is None
     assert state["result"]["target_post_id"] is None
-    attempt, = [step for step in state["steps"] if step["tool"] == "detect_duplicate"]
-    assert (attempt["ok"], attempt["source"]) == (False, "llm")
+    attempts = [step for step in state["steps"] if step["tool"] == "detect_duplicate"]
+    assert [(step["ok"], step["source"]) for step in attempts] == [(False, "llm"), (False, "rules")]
     assert any(step["tool"] == "suggest_tags" for step in state["steps"])
+
+
+def test_check_draft_retries_invalid_duplicate_check_with_rules(ctx):
+    draft = {"body": SAMPLE_POSTS[0]["body"]}
+    state, _ = run_graph_script(
+        ctx, tool_calls(("bad-dup", "detect_duplicate", {"title": "x"})), "끝",
+        {"improved_title": "새 제목", "message": "점검했습니다."}, mode="check", draft=draft,
+    )
+
+    assert state["result"]["duplicate"] is not None
+    assert state["result"]["related_posts"][0]["comment_count"] == 1
+    attempts = [step for step in state["steps"] if step["tool"] == "detect_duplicate"]
+    assert [(step["source"], step["ok"]) for step in attempts] == [("llm", False), ("rules", True)]
 
 
 def test_check_draft_omits_populated_candidates_below_min_score(ctx):
@@ -157,6 +170,19 @@ def test_writing_help_result(ctx):
     assert "RAG" in state["result"]["suggested_tags"]
 
 
+def test_writing_help_retries_invalid_tags_with_rules(ctx):
+    draft = {"body": SAMPLE_POSTS[1]["body"]}
+    state, _ = run_graph_script(
+        ctx, tool_calls(("bad-tags", "suggest_tags", {"title": "x"})), "끝", "끝",
+        {"improved_title": "새 제목", "message": "태그를 추천합니다."}, intent="writing_help", draft=draft,
+    )
+
+    assert "RAG" in state["result"]["suggested_tags"]
+    assert [(step["tool"], step["source"], step["ok"]) for step in state["steps"]] == [
+        ("suggest_tags", "llm", False), ("suggest_tags", "rules", True),
+    ]
+
+
 def test_thread_summary_with_post_id(ctx):
     state, _ = run_graph_script(
         ctx,
@@ -168,17 +194,18 @@ def test_thread_summary_with_post_id(ctx):
     assert last_line(state["answer"]) == "사용한 tool: get_post, summarize_thread"
 
 
-def test_thread_summary_rejects_wrong_args_without_retrying_attempted_tools(ctx):
+def test_thread_summary_rejects_wrong_args_and_recovers_with_rules(ctx):
     state, _ = run_graph_script(
         ctx, tool_calls(("wrong-get", "get_post", {"post_id": 2}),
                         ("wrong-sum", "summarize_thread", {"post_id": 2})),
         "끝", "끝", intent="thread_summary", post_id=1,
     )
-    assert [(step["tool"], step["ok"], step["source"]) for step in state["steps"]] == [
-        ("get_post", False, "llm"), ("summarize_thread", False, "llm"),
+    assert [(step["tool"], step["args"]["post_id"], step["ok"], step["source"]) for step in state["steps"]] == [
+        ("get_post", 2, False, "llm"), ("summarize_thread", 2, False, "llm"),
+        ("get_post", 1, True, "rules"), ("summarize_thread", 1, True, "rules"),
     ]
-    assert state["tools_used"] == []
-    assert state["result"] == {"post": None, "summary": None}
+    assert state["tools_used"] == ["get_post", "summarize_thread"]
+    assert state["result"] == {"post": SAMPLE_POSTS[0], "summary": "가짜 답변"}
     assert len(state["failures"]) == 2
     for failure in state["failures"]:
         assert "대상 글 번호 1" in failure
@@ -201,7 +228,10 @@ def test_thread_summary_rejects_result_with_wrong_id(ctx, monkeypatch):
     assert state["steps"][1]["ok"] is False
     assert "대상 글 번호 1" in state["steps"][1]["summary"]
     assert "2" in state["steps"][1]["summary"]
-    assert len(state["steps"]) == 2
+    retry = state["steps"][2]
+    assert (retry["tool"], retry["ok"], retry["source"]) == ("summarize_thread", False, "rules")
+    assert "대상 글 번호 1" in retry["summary"]
+    assert len(state["steps"]) == 3
 
 
 def test_thread_summary_without_post_id_lists_candidates(ctx):
