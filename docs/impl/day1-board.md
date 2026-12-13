@@ -69,8 +69,8 @@ sequenceDiagram
     P->>R: list_posts / get_post<br/>작성은 create_post 뒤 get_post<br/>댓글은 먼저 get_post 로 글 확인 뒤 add_comment
     R->>D: SQL
     D-->>R: 행
-    R-->>P: 글 목록 · 글 dict · 새 ID
-    P-->>B: JSON (실패면 {"error": ...})
+    R-->>P: 글 목록 · 글 dict · 새 ID (없는 글이면 get_post 가 None)
+    P-->>B: JSON (None 이면 404, 실패면 {"error": ...})
     B->>B: textContent 로 화면에 표시
 ```
 

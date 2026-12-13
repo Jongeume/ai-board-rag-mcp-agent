@@ -64,7 +64,7 @@ flowchart TD
     B -->|"아니오"| X1["400"]
     B -->|"예"| C{"draft 형식 · 길이가 맞나 (_read_draft)"}
     C -->|"아니오"| X2["400"]
-    C -->|"예"| D{"mode 가 없음 또는 check 인가"}
+    C -->|"예"| D{"mode 가 없음 · null 또는 check 인가"}
     D -->|"아니오"| X3["400 mode는 check만 쓸 수 있습니다"]
     D -->|"check"| E{"draft.body 가 공백 아닌 문자열인가"}
     E -->|"없음"| X4["400 점검할 초안 본문이 필요합니다"]
@@ -129,16 +129,16 @@ flowchart TD
     E2 -->|"예"| E3["메타데이터를 버리고 새 AIMessage"]
     E2 -->|"아니오"| G
     E3 --> G
-    F1 --> G{"tool 호출이 없고, 아직 보충하지 않았나"}
+    F1 --> G{"tool 호출이 없고, (continuing 이거나 아직 보충하지 않았나)"}
     G -->|"예"| RULE["_rule_calls : 규칙으로 호출 만들기, supplemented = True, source = rules"]
     G -->|"아니오"| H
     RULE --> H["남은 단계 수만큼만 남기기, 이미 있는 실패 문구는 빼기"]
 ```
 
-- 규칙 보충은 LLM 이 고른 호출이 없을 때, 한 실행에 한 번만 한다 (`supplemented`). 예외는 `continuing` 이다 : 직전 `steps` 항목이 `source="rules"` 인 `detect_duplicate` 이면 LLM 을 건너뛰고 바로 규칙 호출을 만든다. LLM 이 `detect_duplicate` 를 골랐다면 다음 단계도 LLM 이 먼저 고른다.
+- 규칙 보충은 LLM 이 고른 호출이 없을 때, 한 실행에 한 번만 한다 (`supplemented`). 예외는 `continuing` 이다 (이미 보충했어도 규칙을 실행한다) : 직전 `steps` 항목이 `source="rules"` 인 `detect_duplicate` 이면 LLM 을 건너뛰고 바로 규칙 호출을 만든다. LLM 이 `detect_duplicate` 를 골랐다면 다음 단계도 LLM 이 먼저 고른다.
 - `_rule_calls` 가 만드는 호출
-	- `check_draft` 첫 단계 : `detect_duplicate` 하나만. 관련 글 번호는 그 결과가 있어야 알 수 있기 때문이다.
-	- `continuing` 단계 또는 그 밖의 보충 : 관련 글(점수 ≥ `min_score`, 앞 2개) 중 아직 조회하지 않은 글의 `get_post`, 그리고 아직 성공하지 않은 필수 tool
+	- `check_draft` 에서 `detect_duplicate` 가 아직 성공하지 않았고 `continuing` 이 아니면 : `detect_duplicate` 하나만 (단계 번호와 무관, 앞서 LLM 이 다른 tool 을 실행했어도 같다). 관련 글 번호는 그 결과가 있어야 알 수 있기 때문이다.
+	- 그 밖 (`continuing` 포함) : 관련 글(점수 ≥ `min_score`, 앞 2개) 중 아직 조회하지 않은 글의 `get_post`, 그리고 아직 성공하지 않은 필수 tool
 	- 인자 : `search_posts` 는 `extract_keyword` 의 가장 긴 핵심어, `rag_ask` 는 요청 전체, `get_post` · `summarize_thread` 는 대상 글 번호, 초안 tool 은 초안 본문(없으면 요청)과 제목
 
 ### run_tools (`execute_calls`)
@@ -151,11 +151,13 @@ flowchart TD
     C -->|"예"| X2["오류 ToolMessage : blocked tool 별 상한(3회) 차단"]
     C -->|"아니오"| CNT["seen_calls 에 기록, call_counts + 1"]
     CNT --> D{"thread_summary 이고 대상 글 번호가 있고 get_post · summarize_thread 인가"}
-    D -->|"예, 인자 글 번호 ≠ 대상"| X3["오류 ToolMessage : target_mismatch"]
-    D -->|"아니면 · 일치"| E["_tool_response : MCP tool 또는 rag_ask 호출"]
-    E --> F{"대상 검사 대상이고 성공했으면 : 결과 글 번호 = 대상인가"}
-    F -->|"아니오"| X3
-    F -->|"예"| OK["ToolMessage (ok 또는 tool 의 오류 응답)"]
+    D -->|"예, 인자 post_id 가 int 가 아니거나 ≠ 대상"| X3["오류 ToolMessage : target_mismatch"]
+    D -->|"아니오 · 인자 일치"| E["_tool_response : MCP tool 또는 rag_ask 호출"]
+    E --> F{"대상 검사 대상이고 tool 이 성공했나"}
+    F -->|"아니오 (검사 대상 아님 · tool 실패)"| OK["ToolMessage (tool 응답 그대로 : 성공 또는 오류)"]
+    F -->|"예"| F2{"결과 글 번호가 int 이고 = 대상인가"}
+    F2 -->|"아니오"| X3
+    F2 -->|"예"| OK
 ```
 
 - tool 응답 형식이 `{"ok": ...}` 가 아니면 `internal_error`, LLM · 색인 예외는 `upstream_error` 로 바꾼다.
@@ -176,7 +178,7 @@ flowchart TD
     A["compose"] --> B{"rag_qa 인데 rag_ask · search_posts 둘 다 성공 못 했고 단계가 남았나"}
     B -->|"예"| C0{"extract_keyword 핵심어가 있나"}
     C0 -->|"없음"| C1["failures : 검색에 사용할 핵심어가 없습니다"]
-    C0 -->|"있음"| C["규칙으로 search_posts 한 번 더 (후보라도 싣기)"]
+    C0 -->|"있음"| C["규칙 search_posts 를 execute_calls 로 (후보라도 싣기)<br/>같은 인자 반복 · 3회 상한이면 차단되고 단계만 기록"]
     C1 --> D
     B -->|"아니오"| D
     C --> D{"intent"}
@@ -212,7 +214,7 @@ sequenceDiagram
             G->>L: select_tool (tool calling)
             L-->>G: 고른 호출 (없거나 실패하면 한 번만 규칙 보충)
         end
-        G->>M: 고른 호출 실행 (detect_duplicate · get_post · suggest_tags 중)
+        G->>M: 고른 호출 실행 (LLM 은 MCP tool 5개와 rag_ask 중 무엇이든 고를 수 있다)
     end
     Note over G,M: 규칙만으로 가면 detect_duplicate → 관련 글 get_post → suggest_tags 순서다.<br/>LLM 이 고르면 실행되는 호출과 순서가 달라진다 (시연 로그 : detect_duplicate · suggest_tags · get_post)
     G->>L: ComposeOut (개선 제목 · 안내문)
