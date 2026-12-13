@@ -5,9 +5,11 @@ from pathlib import Path
 
 import pytest
 from langchain_core.messages import AIMessage, ToolMessage
+from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph.state import CompiledStateGraph
 
 from app import llm
+from app.agent import graph as graph_module
 from app.agent.graph import build_graph, run_graph
 from app.mcp import registry
 from app.mcp.registry import context_from_app
@@ -327,6 +329,60 @@ def test_selection_keeps_llm_message_metadata(ctx):
     assert kept.additional_kwargs == {"thought_signature": "sig"}
     assert kept.response_metadata["model_name"] == "fake"
     assert [call["id"] for call in kept.tool_calls] == ["ok"]
+
+
+@pytest.mark.parametrize(("unsafe_field", "value"), [
+    ("usage_metadata", {"input_tokens": 2**64, "output_tokens": 1, "total_tokens": 2**64}),
+    ("additional_kwargs", {"bad": object()}),
+])
+def test_selection_preserves_serializable_fields_and_thought_signature(ctx, monkeypatch, unsafe_field, value):
+    saver = InMemorySaver()
+    monkeypatch.setattr(graph_module, "InMemorySaver", lambda: saver)
+    kwargs = {"__gemini_function_call_thought_signatures__": {"ok": "c2ln"}, "safe": "value"}
+    usage = {"input_tokens": 2, "output_tokens": 1, "total_tokens": 3}
+    fields = {"additional_kwargs": kwargs, "usage_metadata": usage}
+    fields[unsafe_field] = {**fields[unsafe_field], **value}
+    selection = AIMessage(
+        content="선택", id="llm-with-signature", response_metadata={"model_name": "fake"},
+        tool_calls=[{"id": "ok", "name": "get_post", "args": {"post_id": 1}}], **fields,
+    )
+
+    state, _ = run(ctx, selection, intent="rag_qa", request="프로세스 글 찾아줘")
+
+    checkpoint = saver.get({"configurable": {"thread_id": state["run_id"]}})
+    kept = next(
+        message for message in checkpoint["channel_values"]["messages"]
+        if isinstance(message, AIMessage) and message.tool_calls == selection.tool_calls
+    )
+    assert kept.additional_kwargs == kwargs
+    assert kept.id == selection.id
+    assert kept.content == selection.content
+    assert kept.response_metadata == selection.response_metadata
+    assert kept.usage_metadata == (None if unsafe_field == "usage_metadata" else usage)
+
+
+@pytest.mark.parametrize("first_args", [
+    pytest.param({"post_id": 2**64}, id="unsafe-args"),
+    pytest.param({"post_id": 1}, id="step-budget"),
+])
+def test_selection_drops_positional_signatures_when_first_call_is_filtered(ctx, first_args):
+    signatures = {"__gemini_function_call_thought_signatures__": {"required": "c2ln"}}
+    text = {"type": "text", "text": "선택"}
+    selection = AIMessage(
+        content=[{"type": "function_call_signature", "index": 0, "signature": "b2xk"}, text],
+        additional_kwargs=signatures,
+        tool_calls=[
+            {"id": "first", "name": "get_post", "args": first_args},
+            {"id": "required", "name": "rag_ask", "args": {"question": "프로세스 글 찾아줘"}},
+        ],
+    )
+
+    state, _ = run(ctx, selection, intent="rag_qa", request="프로세스 글 찾아줘", max_steps=1)
+
+    kept = next(m for m in state["messages"] if isinstance(m, AIMessage) and m.tool_calls)
+    assert [call["id"] for call in kept.tool_calls] == ["required"]
+    assert kept.content == [text]
+    assert kept.additional_kwargs == signatures
 
 
 @pytest.mark.parametrize("extra", [

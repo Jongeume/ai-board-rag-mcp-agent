@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+from itertools import chain
 from pathlib import Path
 from uuid import uuid4
 
@@ -9,6 +10,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from langchain_core.tools import tool
 from langchain_mcp_adapters.tools import load_mcp_tools
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.errors import GraphRecursionError
 from langgraph.graph import END, START, StateGraph
 
@@ -22,6 +24,7 @@ from app.rag import ask, store
 
 
 logger = logging.getLogger(__name__)
+_checkpoint_serializer = JsonPlusSerializer()
 TOOL_LIMIT = 3
 REQUIRED = {
     "rag_qa": ("rag_ask",),
@@ -115,15 +118,74 @@ def _rule_calls(state, ctx, missing):
 
 
 def _out_of_int64(value):
-    if isinstance(value, bool):
-        return False
-    if isinstance(value, int):
-        return not -(2**63) <= value <= 2**63 - 1
-    if isinstance(value, dict):
-        return any(_out_of_int64(item) for item in value.values())
-    if isinstance(value, (list, tuple)):
-        return any(_out_of_int64(item) for item in value)
+    # Track only ancestors so shared containers are allowed, while cycles are rejected.
+    ancestors = set()
+    pending = [(value, False)]
+    while pending:
+        item, leaving = pending.pop()
+        if leaving:
+            ancestors.remove(id(item))
+            continue
+        if isinstance(item, int) and not -(2**63) <= item <= 2**63 - 1:
+            return True
+        if isinstance(item, dict):
+            children = chain.from_iterable(item.items())
+        elif isinstance(item, (list, tuple, set, frozenset)):
+            children = item
+        else:
+            continue
+        if id(item) in ancestors:
+            return True
+        ancestors.add(id(item))
+        pending.append((item, True))
+        pending.extend((child, False) for child in children)
     return False
+
+
+def _can_checkpoint(message):
+    try:
+        _checkpoint_serializer.dumps_typed(message)
+    except TypeError:
+        return False
+    return True
+
+
+def _checkpoint_selection(message, calls, failures):
+    content = message.content
+    if len(calls) < len(message.tool_calls) and isinstance(content, list):
+        content = [
+            block for block in content
+            if not isinstance(block, dict) or block.get("type") != "function_call_signature"
+        ]
+    candidate = message.model_copy(update={"content": content, "tool_calls": calls, "invalid_tool_calls": []})
+    if _can_checkpoint(candidate):
+        return candidate
+
+    saved = AIMessage(content="", tool_calls=calls)
+    fields = ("id", "additional_kwargs", "response_metadata", "usage_metadata", "content")
+    dropped = list(candidate.model_extra or {})
+    dropped.extend(
+        field for field in type(candidate).model_fields
+        if field not in fields and field not in ("tool_calls", "invalid_tool_calls")
+        and getattr(candidate, field) != getattr(saved, field, None)
+    )
+    for field in fields:
+        value = getattr(candidate, field)
+        updated = saved.model_copy(update={field: value})
+        if _can_checkpoint(updated):
+            saved = updated
+            continue
+        dropped.append(field)
+        if field == "additional_kwargs":
+            kept_kwargs = {}
+            for key, item in value.items():
+                kwargs = {**kept_kwargs, key: item}
+                updated = saved.model_copy(update={field: kwargs})
+                if _can_checkpoint(updated):
+                    kept_kwargs = kwargs
+                    saved = updated
+    failures.append(f"tool 선택 LLM 실패: 저장할 수 없는 값이 있어 버린 필드: {', '.join(dropped)}")
+    return saved
 
 
 def _error(code, message):
@@ -174,6 +236,7 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=6, *, checkpointer=Non
         )
         failures = []
         selection = AIMessage(content="")
+        kept = []
         if not continuing:
             try:
                 if model is None:
@@ -191,49 +254,60 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=6, *, checkpointer=Non
                     f"{draft_instructions}"
                     f"초안: {json.dumps(state.get('draft'), ensure_ascii=False)}"
                 ))
-                selection = await model.bind_tools(tools).ainvoke([prompt, *state["messages"]])
-                for invalid in selection.invalid_tool_calls:
+                response = await model.bind_tools(tools).ainvoke([prompt, *state["messages"]])
+                for invalid in response.invalid_tool_calls:
                     name = invalid.get("name") or "이름 없음"
                     reason = invalid.get("error") or "tool 호출 인자를 해석할 수 없습니다"
                     failures.append(f"tool 선택 LLM 실패 ({name}): {reason}")
-                # 64비트 밖 정수는 상태 저장(체크포인트 직렬화)부터 실패하므로 실행 전에 걸러 실패로 남긴다.
-                kept = []
-                for call in selection.tool_calls:
-                    if _out_of_int64(call["args"]):
-                        failures.append(f"tool 선택 LLM 실패 ({call['name']}): 인자 정수가 64비트 정수 범위를 벗어났습니다")
-                    else:
-                        kept.append(call)
-                # 걸러낸 호출만 빼고 Gemini thought signature 같은 메타데이터는 지킨다.
-                selection = selection.model_copy(update={"tool_calls": kept})
-                # 필드를 손으로 고르지 않고 메시지 전체(content · kwargs · metadata · usage)를 본다.
-                if _out_of_int64(selection.model_dump()):
-                    failures.append("tool 선택 LLM 실패: 응답에 64비트 정수 범위를 벗어난 값이 있어 메타데이터를 버렸습니다")
-                    selection = AIMessage(content="", tool_calls=kept)
+                for call in response.tool_calls:
+                    args = call["args"]
+                    if _out_of_int64(args):
+                        failures.append(
+                            f"tool 선택 LLM 실패 ({call['name']}): "
+                            "인자가 64비트 정수 범위를 벗어나거나 순환 참조를 포함합니다"
+                        )
+                        continue
+                    try:
+                        # 실행 단계에서 호출을 비교할 때도 같은 JSON 형식으로 변환한다.
+                        json.dumps(args, sort_keys=True, ensure_ascii=False)
+                    except (TypeError, ValueError, RecursionError):
+                        failures.append(f"tool 선택 LLM 실패 ({call['name']}): 인자를 JSON으로 저장할 수 없습니다")
+                        continue
+                    # The minimal fallback message must also fit the checkpoint serializer.
+                    if not _can_checkpoint(AIMessage(content="", tool_calls=[call])):
+                        failures.append(f"tool 선택 LLM 실패 ({call['name']}): 인자를 체크포인트에 저장할 수 없습니다")
+                        continue
+                    kept.append(call)
+                selection = response
             except Exception as exc:
                 failures.append(f"tool 선택 LLM 실패: {str(exc) or type(exc).__name__}")
 
         remaining = max_steps - state["step_count"]
-        selected = _budget_calls(selection.tool_calls, required, missing, remaining)
+        selected = _budget_calls(kept, required, missing, remaining)
+        calls = [{**call, "id": call["id"] or uuid4().hex} for call in selected]
+        try:
+            selection = _checkpoint_selection(selection, calls, failures)
+        except Exception as exc:
+            failures.append(f"tool 선택 LLM 실패: {str(exc) or type(exc).__name__}")
+            selection = AIMessage(content="", tool_calls=calls)
+
         supplemented = state["supplemented"]
         source = "llm"
-        if not selected and (missing or continuing or not supplemented):
-            calls, rule_failures = _rule_calls(state, ctx, missing)
+        if not calls and (missing or continuing or not supplemented):
+            rule_calls, rule_failures = _rule_calls(state, ctx, missing)
             failures.extend(rule_failures)
             supplemented = True
-            if calls:
+            if rule_calls:
                 if missing:
                     failures.append(f"필수 tool 미호출로 규칙 보충: {', '.join(missing)}")
                 source = "rules"
                 selection = AIMessage(content="", additional_kwargs={"source": source}, tool_calls=[
-                    {"name": name, "args": args, "id": f"rules-{uuid4().hex}"} for name, args in calls
+                    {"name": name, "args": args, "id": f"rules-{uuid4().hex}"} for name, args in rule_calls[:remaining]
                 ])
-                selected = selection.tool_calls[:remaining]
 
-        calls = [{**call, "id": call["id"] or uuid4().hex} for call in selected]
-        selection = selection.model_copy(update={"tool_calls": calls, "invalid_tool_calls": []})
         failures = [failure for i, failure in enumerate(failures)
                     if failure not in state["failures"] and failure not in failures[:i]]
-        _log(state, "select_tool", source=source, tools=[call["name"] for call in calls])
+        _log(state, "select_tool", source=source, tools=[call["name"] for call in selection.tool_calls])
         return {"messages": [selection], "failures": failures, "supplemented": supplemented}
 
     async def execute_calls(state, calls):

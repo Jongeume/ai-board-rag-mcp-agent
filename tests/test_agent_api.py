@@ -34,6 +34,19 @@ def post(client, **body):
     return client.post("/api/agent/run", json=body)
 
 
+def cyclic_dict():
+    value = {}
+    value["self"] = value
+    return value
+
+
+def deeply_nested_dict():
+    value = {}
+    for _ in range(300):
+        value = {"nested": value}
+    return value
+
+
 def test_agent_run_returns_result_keys(client, board, monkeypatch):
     use_model(monkeypatch, FakeToolModel(messages=iter([{"intent": "rag_qa"}])))
     response = post(client, request="프로세스 스레드 문맥 교환 비용")
@@ -260,6 +273,9 @@ def test_agent_run_writes_no_logs_in_repo(client, board, monkeypatch, app):
     ("get_post", {"post_id": -(2**63) - 1}),
     ("search_posts", {"keyword": "RAG", "limit": 2**64}),
     ("detect_duplicate", {"body": "초안", "k": 10**30}),
+    pytest.param("get_post", {"post_id": 1, "nested": {2**64: "v"}}, id="dict-key"),
+    pytest.param("get_post", {"post_id": 1, "s": {2**64}}, id="set"),
+    pytest.param("get_post", {"post_id": 1, "s": frozenset({2**64})}, id="frozenset"),
 ])
 def test_agent_run_rejects_llm_tool_args_outside_int64_without_500(client, board, monkeypatch, name, args):
     use_model(monkeypatch, FakeToolModel(messages=iter([
@@ -272,6 +288,52 @@ def test_agent_run_rejects_llm_tool_args_outside_int64_without_500(client, board
     data = response.get_json()
     assert all(step["tool"] != name or step["args"] != args for step in data["steps"])
     assert any(f"tool 선택 LLM 실패 ({name})" in failure and "정수 범위" in failure for failure in data["failures"])
+
+
+@pytest.mark.parametrize("bad_arg", [
+    pytest.param(cyclic_dict(), id="cycle"),
+    pytest.param(object(), id="object"),
+    pytest.param(deeply_nested_dict(), id="depth"),
+])
+def test_agent_run_rejects_unserializable_llm_tool_args(client, board, monkeypatch, bad_arg):
+    use_model(monkeypatch, FakeToolModel(messages=iter([
+        {"intent": "rag_qa"},
+        tool_calls(("bad", "get_post", {"post_id": 1, "extra": bad_arg}),
+                   ("ok", "get_post", {"post_id": 2})),
+    ])))
+
+    response = post(client, request="프로세스 스레드 글 찾아줘")
+
+    assert response.status_code == 200
+    data = response.get_json()
+    assert [step["args"] for step in data["steps"] if step["tool"] == "get_post"] == [{"post_id": 2}]
+    assert any(failure.startswith("tool 선택 LLM 실패 (get_post): ") for failure in data["failures"])
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    pytest.param("additional_kwargs", {2**64: "v"}, id="dict-key"),
+    pytest.param("additional_kwargs", {"s": {2**64}}, id="set"),
+    pytest.param("additional_kwargs", {"s": frozenset({2**64})}, id="frozenset"),
+    pytest.param("additional_kwargs", {"o": object()}, id="object"),
+    pytest.param("additional_kwargs", cyclic_dict(), id="cycle"),
+    pytest.param("usage_metadata", {"input_tokens": 2**64, "output_tokens": 1, "total_tokens": 2**64}, id="usage"),
+    pytest.param("example", 2**64, id="example"),
+    pytest.param("provider_extra", 2**64, id="extra"),
+    pytest.param("response_metadata", {"nested": [{"n": 2**64}]}, id="nested-response"),
+])
+def test_agent_run_reports_unserializable_selection_fields(client, board, monkeypatch, field, value):
+    selection = AIMessage(
+        content="", tool_calls=[{"id": "ok", "name": "get_post", "args": {"post_id": 1}}],
+        **{field: value},
+    )
+    use_model(monkeypatch, FakeToolModel(messages=iter([{"intent": "rag_qa"}, selection])))
+
+    response = post(client, request="프로세스 스레드 글 찾아줘")
+
+    assert response.status_code == 200
+    data = response.get_json()
+    assert "get_post" in data["tools_used"]
+    assert f"tool 선택 LLM 실패: 저장할 수 없는 값이 있어 버린 필드: {field}" in data["failures"]
 
 
 @pytest.mark.parametrize(("request_text", "intent"), [
