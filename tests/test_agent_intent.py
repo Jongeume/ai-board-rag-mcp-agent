@@ -7,7 +7,7 @@ from langchain_google_genai import ChatGoogleGenerativeAI
 
 from app import llm
 from app.agent import chat_model
-from app.agent.intent import RouteDecision, classify_rules, extract_keyword, route
+from app.agent.intent import RouteDecision, classify_rules, extract_keyword, extract_post_id, route
 from tests.fakes import FakeToolModel
 
 
@@ -38,6 +38,25 @@ def test_classify_rules(request_text, draft, mode, post_id, expected_intent, exp
         assert not result["matched"]
     else:
         assert keyword in result["matched"]
+
+
+@pytest.mark.parametrize(
+    ("request_text", "expected"),
+    [
+        ("12번 게시글 댓글 요약", 12),
+        ("제12번 글 요약", 12),
+        ("#３ 댓글 요약", 3),
+        ("게시판12 번 글 요약", 12),
+        ("#0 #5", 5),
+        ("#18446744073709551616 #7", 7),
+        ("제18446744073709551616번 게시글 #7", 7),
+        ("#9223372036854775807", 2**63 - 1),
+        ("#9223372036854775808", None),
+        ("2026년 계획", None),
+    ],
+)
+def test_extract_post_id(request_text, expected):
+    assert extract_post_id(request_text) == expected
 
 
 @pytest.mark.parametrize(

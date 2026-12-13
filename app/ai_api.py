@@ -104,9 +104,9 @@ def agent_run():
         return {"error": "점검할 초안 본문이 필요합니다"}, 400
 
     post_id = data.get("post_id")
-    if post_id is None and mode is None:
-        post_id = extract_post_id(request_text)
     if post_id is not None and (type(post_id) is not int or not 1 <= post_id <= MAX_POST_ID):
         return {"error": f"post_id는 1부터 {MAX_POST_ID}까지의 정수여야 합니다"}, 400
+    if post_id is None and mode is None:
+        post_id = extract_post_id(request_text)
 
     return run.run_request(data["request"], draft, mode, post_id, context_from_app(current_app))
