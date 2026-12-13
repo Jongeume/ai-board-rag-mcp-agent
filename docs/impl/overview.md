@@ -104,7 +104,7 @@ flowchart LR
 ```mermaid
 flowchart LR
     Q["질문"] --> E["Gemini 질문 임베딩"]
-    E --> S["Chroma top-k<br/>글마다 최고 chunk"]
+    E --> S["Chroma 에서 최대 4k 개 chunk 조회<br/>거리순으로 글마다 가장 가까운 chunk → 최대 k 개 글"]
     S --> T{"점수 ≥ RAG_MIN_SCORE (기본 0.67)<br/>context ≤ 4,000자"}
     T -->|"근거 있음"| G["Gemini 답변<br/>(프롬프트로 글 #ID 인용을 요청)"]
     T -->|"통과한 근거 없음"| N["근거가 부족합니다 + 빈 sources<br/>(답변 생성 호출 안 함)"]
@@ -210,7 +210,7 @@ node --test tests/test_new_check.js
 | `detect_duplicate` 가 끝내 실패하면 관련 글 조회 몫 예약과 `get_post` 차단이 헛돈다. 선택 단계에서는 예약 때문에 LLM 호출이 잘릴 수 있고 (잘린 호출은 `steps` · `failures` 에 남지 않는다), 실행 단계에서 상세 조회 몫 때문에 `get_post` 를 차단하면 그 이유가 `failures` 에 남는다 | `app/agent/graph.py` `select_tool` · `execute_calls` | 조회할 관련 글이 없는 경로라 마감 안에 다시 설계하지 않았다 (critic-8 N2') |
 | 단계 예약 때문에 막은 호출(`… 몫을 남기기 위해 호출 차단`)과 최대 반복 문구는 결과가 완전해도 "실패한 단계" 로 보인다 | `app/agent/graph.py` `execute_calls` · `record_results` | 내부 가드레일 기록이라 실패와 구분하지 않았다 (critic-8 N3') |
 | LLM 이 고른 `rag_ask` 가 실패하면 조건에 따라 규칙으로 한 번 다시 시도하느라 한 단계를 먼저 쓴다 (규칙 시도가 실패하면 다시 시도하지 않는다). 작은 `max_steps` 에서는 단계가 남지 않아 `compose` 의 `search_posts` 후보 대체가 빠질 수 있다. 대체 검색은 `rag_ask` · `search_posts` 가 모두 성공하지 않았고 단계와 검색 핵심어가 남아 있을 때만 시도한다 | `app/agent/graph.py` `compose` | API 는 `max_steps` 6 고정이다 |
-| `steps` 의 `source` 는 선택 메시지의 `additional_kwargs.source` 를 그대로 읽는다. LLM 응답 메타데이터에 `source` 키가 있으면 그 값이 `steps.source` 에 기록되고, `llm` 이 아니면 실행 단계의 두 예약 차단(규칙 재시도 몫 · 관련 글 조회 몫)을 건너뛰며, `rules` 이면 규칙 호출처럼 다뤄질 수 있다 (가짜 모델로만 재현) | `app/agent/graph.py` `run_tools` · `record_results` | 실제 Gemini 응답에 이 키가 오는 근거가 없고, 마감 직전 문서 대조(Codex 12회차)에서 발견해 코드는 고치지 않았다 |
+| 실행기와 기록기는 최종 선택 메시지에 남은 `additional_kwargs.source` 를 읽고, 키가 없으면 `llm` 을 쓴다 (체크포인트 저장 중 키가 빠지거나 규칙 메시지로 바뀔 수 있다). LLM 응답 메타데이터의 `source` 키가 그대로 남으면 그 값이 `steps.source` 에 기록되고, `llm` 이 아니면 실행 단계의 두 예약 차단(규칙 재시도 몫 · 관련 글 조회 몫)을 건너뛰며, `rules` 이면 규칙 호출처럼 다뤄질 수 있다 (가짜 모델로만 재현) | `app/agent/graph.py` `run_tools` · `record_results` | 실제 Gemini 응답에 이 키가 오는 근거가 없고, 마감 직전 문서 대조(Codex 12회차)에서 발견해 코드는 고치지 않았다 |
 | 분류 LLM 이 0 이나 음수 글 번호를 돌려주는 경우는 검사하지 않는다 (큰 쪽만 검사, `RouteDecision` 의 `ge=1` 이 막는다) | `app/agent/intent.py` `route` | 구조화 출력 검증에서 먼저 걸린다 |
 
 검증하지 못한 범위 : 실제 Gemini 의 병렬 tool 호출 개수 · 메시지 id · 큰 정수 응답 여부, classify · compose 의 구조화 출력 경로의 메시지 메타데이터.

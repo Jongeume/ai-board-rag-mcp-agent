@@ -26,7 +26,7 @@
 - 가드레일
 	- 최대 단계 `max_steps = 6` (실행기에 넘어간 호출 수 기준, 반복 · 상한으로 차단된 호출도 포함)
 	- 같은 tool + 같은 인자 반복 차단 (`seen_calls`)
-	- tool 별 실행 상한 `TOOL_LIMIT = 3` (`call_counts`). 아직 보충할 필수 tool 의 3번째 LLM 호출은 막는다 (규칙 재시도 몫). 관련 글 조회 몫이 예약돼 있으면 3번째 LLM `get_post` 는 묶음 시작 시점의 미처리 관련 글에 대한 것만 허용한다 (그래서 둘째 후보가 마지막 몫을 쓰면 첫째 후보의 규칙 조회가 상한에 막힐 수 있다). 이 두 예약 차단은 선택 메시지의 `source` 가 `llm`(키가 없을 때의 기본값)일 때만 적용한다
+	- tool 별 실행 상한 `TOOL_LIMIT = 3` (`call_counts`). 예약 차단은 해당 tool 이 상한의 마지막 한 회를 쓰려 할 때(`call_counts[name] == 2`) 검사한다. 앞에서 차단된 호출은 `call_counts` 를 늘리지 않는다. 아직 보충할 필수 tool 이면 그 마지막 LLM 호출을 막는다 (규칙 재시도 몫). 관련 글 조회 몫이 예약돼 있으면 마지막 몫의 LLM `get_post` 는 묶음 시작 시점의 미처리 관련 글에 대한 것만 허용한다 (그래서 둘째 후보가 마지막 몫을 쓰면 첫째 후보의 규칙 조회가 상한에 막힐 수 있다). 이 두 예약 차단은 선택 메시지의 `source` 가 `llm`(키가 없을 때의 기본값)일 때만 적용한다
 	- 필수 tool 단계 예약 `_budget_calls` + 규칙 호출 `_rule_calls` (위 참고)
 	- 댓글 요약은 대상 글 번호와 tool 인자 · 결과의 글 번호가 같은지 확인 (`target_mismatch`)
 	- LLM 이 고른 tool 인자에 64비트 밖 정수 · 순환 참조가 있거나 JSON · 체크포인트로 저장할 수 없으면 실행 전에 빼고 실패로 기록 (`_out_of_int64` · `_can_checkpoint`)
@@ -152,7 +152,7 @@ flowchart TD
 - `continuing` : `check_draft` 이고 직전 `steps` 항목이 `source="rules"` 인 `detect_duplicate` 이면 LLM 을 건너뛰고 바로 규칙 호출을 만든다.
 - `_rule_calls` 가 만드는 호출
 	- `check_draft` 에서 `detect_duplicate` 가 `pending` 이면 : `detect_duplicate` 하나만. 관련 글 번호는 그 결과가 있어야 알 수 있기 때문이다.
-	- 그 밖 : `pending` 필수 tool 을 먼저, 그다음 아직 조회하지 않은 관련 글의 `get_post` (예산이 모자라면 필수 tool 이 먼저 남는다)
+	- 그 밖 : `pending` 필수 tool 을 먼저, 그다음 조회 성공도 규칙 시도도 없는 관련 글의 `get_post` (예산이 모자라면 필수 tool 이 먼저 남는다)
 	- 인자 : `search_posts` 는 `extract_keyword` 의 가장 긴 핵심어, `rag_ask` 는 요청 전체, `get_post` · `summarize_thread` 는 대상 글 번호, 초안 tool 은 초안 본문(없으면 요청)과 제목
 - 규칙 보충은 실패가 아니므로 `failures` 에 넣지 않는다. `select_tool` 로그 줄의 `supplemented_tools`(규칙으로 만든 호출 이름)와 `steps` 의 `source: "rules"` 로 확인한다. `skipped_tools` 에는 규칙 시도까지 실패해 이후 LLM 선택에서 걸러낸 필수 tool 이 남는다.
 
@@ -208,10 +208,13 @@ flowchart TD
     D -->|"rag_qa"| Q["rag_ask 결과(answer · sources · insufficient)<br/>없으면 result.candidates + 답변 '근거 기반 답변을 만들지 못했습니다.' (후보가 있으면 목록 추가)"]
     D -->|"thread_summary, 글 번호 있음"| S["post · summary (각각 성공 결과 또는 null)<br/>summary 가 없으면 답변 '요약을 만들지 못했습니다.'"]
     D -->|"thread_summary, 글 번호 없음"| S2["result.candidates (search_posts 후보)<br/>답변 '게시글 번호가 필요합니다. 번호를 알려 주세요.' (후보가 있으면 목록 추가)<br/>failures 에 '게시글 번호가 필요합니다'"]
-    D -->|"duplicate_check"| U["duplicate · related_posts · recommendation · target_post_id<br/>안내문은 LLM (ComposeOut)"]
-    D -->|"writing_help"| W["improved_title · suggested_tags<br/>제목과 안내문은 LLM"]
-    D -->|"check_draft"| CD["중복 결과 + improved_title + suggested_tags<br/>제목과 안내문은 LLM"]
-    Q & S & S2 & U & W & CD --> F["append_footer : 사용한 tool · 실패한 단계"]
+    D -->|"duplicate_check"| U["duplicate · related_posts · recommendation · target_post_id"]
+    D -->|"writing_help"| W["improved_title · suggested_tags"]
+    D -->|"check_draft"| CD["중복 결과 + improved_title + suggested_tags"]
+    U & W & CD --> L{"LLM 작성 (ComposeOut) 성공?"}
+    L -->|"성공"| L1["생성한 안내문 사용<br/>(writing_help · check_draft 는 생성 제목도)"]
+    L -->|"모델 없음 · 작성 실패"| L2["규칙 안내문 + 실패 기록<br/>(writing_help · check_draft 는 대체 제목, duplicate_check 는 안내문만)"]
+    Q & S & S2 & L1 & L2 --> F["append_footer : 사용한 tool · 실패한 단계"]
     F --> G["_log compose · _log_final"]
 ```
 
