@@ -20,7 +20,7 @@
 | `duplicate_check` | 중복 글 확인 | `detect_duplicate` |
 | `writing_help` | 글쓰기 보조 (제목 · 태그) | `suggest_tags` |
 | `thread_summary` | 댓글 요약 | `get_post` · `summarize_thread` (글 번호가 없으면 `search_posts`) |
-| `check_draft` | 글쓰기 화면 "AI로 점검" (`mode: "check"`) | `detect_duplicate` · `suggest_tags`. `detect_duplicate` 성공 결과가 아직 없거나, 관련 글(점수 ≥ `min_score`, 앞 2개) 중 조회 성공도 규칙 시도도 없는 글이 있으면 `get_post` 한 단계를 예약하고 규칙으로 조회한다 |
+| `check_draft` | 글쓰기 화면 "AI로 점검" (`mode: "check"`) | `detect_duplicate` · `suggest_tags`. `detect_duplicate` 성공 결과가 아직 없거나, 관련 글(점수 ≥ `min_score`, 앞 2개) 중 조회 성공도 규칙 시도도 없는 글이 있으면 `get_post` 한 단계를 예약한다. 규칙 호출을 만들 때 미처리 관련 글 번호가 있으면 그 글의 `get_post` 를 붙인다 |
 
 - tool : Day 4 의 MCP tool 5개를 `langchain-mcp-adapters` 의 `load_mcp_tools` 로 붙이고, Agent 전용 로컬 tool `rag_ask` (Day 3 의 `answer_question` 호출)를 더한다.
 - 가드레일
@@ -80,7 +80,7 @@ flowchart TD
 ```
 
 - `post_id` 필드에 값(null 이 아님)을 보내면 그 값만 검사하고 요청 본문의 글 번호는 보지 않는다. `mode: "check"` 일 때도 본문에서 추출하지 않는다.
-- `extract_post_id` 는 `#N`, `N번 글`, `N번 게시글`, `제N번 글` 을 찾는다. 숫자는 전각 등 유니코드 숫자도 받는다. 1 ~ 2^63-1 밖의 번호(`#0`, `#18446744073709551616` 같은 큰 수)는 글 번호가 아닌 표기로 보고 건너뛰어 다음 후보를 본다. 그래서 본문 번호 때문에 400 이 나지 않는다 (예 : `#큰수 TCP 관련 글 찾아줘` 는 일반 질문).
+- `extract_post_id` 는 `#N`, `N번 글`, `N번 게시글`, `제N번 글` 을 찾는다. 숫자는 전각 등 유니코드 숫자도 받는다. 1 ~ 2^63-1 밖의 번호(`#0`, `#18446744073709551616` 같은 큰 수)는 글 번호가 아닌 표기로 보고 건너뛰어 다음 후보를 본다. 그래서 본문 번호 때문에 400 이 나지 않는다. 유효한 번호가 없으면 `post_id=None` 으로 Agent 에 넘기고, 요청 유형과 대상 번호는 그 뒤 분류(LLM 이 번호를 돌려줄 수도 있다)가 정한다.
 - `extract_keyword` 는 `#숫자` 토큰을 검색 핵심어 후보에서 뺀다.
 
 ### 그래프 전체
@@ -137,7 +137,7 @@ flowchart TD
     CK -->|"예외"| CK2["호출만 담은 최소 메시지 + failures"]
     CK --> G{"남은 호출이 없고, (pending 이 있거나 check_draft 인가)"}
     CK2 --> G
-    G -->|"예"| RULE["_rule_calls : 규칙 호출 만들기 → 남은 단계 수만큼 자르기"]
+    G -->|"예"| RULE["_rule_calls : 규칙 호출 만들기 (pending 필수 tool + 미처리 관련 글 get_post)<br/>search_posts 인데 핵심어가 없으면 호출 대신 failures : 검색에 사용할 핵심어가 없습니다<br/>→ 남은 단계 수만큼 자르기"]
     RULE --> RL{"자른 뒤 규칙 호출이 남았나"}
     RL -->|"예"| RS["새 메시지 source = rules, 로그 supplemented_tools"]
     RL -->|"아니오"| H
@@ -146,7 +146,7 @@ flowchart TD
 ```
 
 - 단계 예약 : 남은 단계에서 `pending` 수(필수 tool 마다 규칙 재시도 한 번 몫)와 `detail_reserve`(0 또는 1)를 뺀 만큼만 LLM 호출을 실행한다 (0 아래로는 내려가지 않는다). LLM 이 다른 tool 을 여러 개 몰아 넣거나 같은 tool 만 반복해도, 필수 tool 과 관련 글 조회를 규칙으로 시도할 단계가 남는다.
-- 규칙 호출은 LLM 이 고른 호출이 남지 않았을 때 만든다 (LLM 이 tool 없이 끝내려 하거나, 모델 없음 · 예외, 단계 예약으로 모두 잘림). 필수 tool 마다 규칙 시도는 한 번이라(`_rule_attempts`), 규칙 재시도도 실패하면 더 부르지 않는다.
+- 규칙 호출은 LLM 이 고른 호출이 남지 않았고 `pending` 이 있거나 `check_draft` 일 때 만든다 (LLM 이 tool 없이 끝내려 하거나, 모델 없음 · 예외, 단계 예약으로 모두 잘림). 미처리 관련 글 번호가 있을 때만 상세 `get_post` 를 뒤에 붙이고, 만든 호출은 남은 단계만큼만 실행한다. 필수 tool 마다 규칙 시도는 한 번이라(`_rule_attempts`), 규칙 재시도도 실패하면 더 부르지 않는다.
 - `continuing` : 직전 `steps` 항목이 `source="rules"` 인 `detect_duplicate` 이면 LLM 을 건너뛰고 바로 규칙 호출을 만든다.
 - `_rule_calls` 가 만드는 호출
 	- `check_draft` 에서 `detect_duplicate` 가 `pending` 이면 : `detect_duplicate` 하나만. 관련 글 번호는 그 결과가 있어야 알 수 있기 때문이다.
@@ -163,7 +163,8 @@ flowchart TD
     B -->|"아니오"| C{"이 tool 의 call_counts 가 3 이상인가"}
     C -->|"예"| X2["오류 ToolMessage : blocked tool 별 상한(3회) 차단"]
     C -->|"아니오"| C2{"LLM 호출이 상한의 마지막 1회(3번째)를 쓰려 하는데<br/>그 tool 이 pending 필수 tool 이거나,<br/>관련 글 조회 몫이 예약돼 있고 요청 글이 미처리 관련 글이 아닌 get_post 인가"}
-    C2 -->|"예"| X4["오류 ToolMessage : blocked 규칙 재시도 · 관련 글 조회 몫을 남기기 위해 호출 차단"]
+    C2 -->|"예, pending 필수 tool"| X4["오류 ToolMessage : blocked 규칙 재시도 몫을 남기기 위해 호출 차단: 이름"]
+    C2 -->|"예, get_post"| X5["오류 ToolMessage : blocked 관련 글 상세 조회 몫을 남기기 위해 호출 차단: get_post"]
     C2 -->|"아니오"| CNT["seen_calls 에 기록, call_counts + 1"]
     CNT --> D{"thread_summary 이고 대상 글 번호가 있고 get_post · summarize_thread 인가"}
     D -->|"예, 인자 post_id 가 int 가 아니거나 ≠ 대상"| X3["오류 ToolMessage : target_mismatch"]
@@ -180,6 +181,7 @@ flowchart TD
 - 반복 기록(`seen_calls`)과 tool 별 횟수(`call_counts`)는 대상 글 검사 **전에** 올린다. 그래서 `target_mismatch` 로 tool 을 실제로 부르지 않은 호출도 3회 상한을 쓰고, 같은 호출을 다시 내면 반복 차단에 걸린다.
 - 결과 글 번호 비교는 대상 글이 있는 댓글 요약에서, tool 이 성공했을 때만 한다.
 - 필수 tool 의 규칙 재시도는 LLM 이 같은 인자로 이미 실패한 호출이어도 반복 차단에 걸리지 않는다 (재시도는 필수 tool 마다 한 번뿐이라 무한 반복이 없다).
+- 한 묶음 안에서 필수 tool 이 성공하거나 첫 규칙 시도를 마치면 그 묶음의 `pending` 에서 빠진다. 그래서 같은 묶음의 뒤 호출에는 그 tool 몫 차단이 적용되지 않는다.
 
 ### check_result (`record_results`)
 
@@ -194,8 +196,8 @@ flowchart TD
     A["compose"] --> B{"rag_qa 인데 rag_ask · search_posts 둘 다 성공 못 했고 단계가 남았나"}
     B -->|"예"| C0{"extract_keyword 핵심어가 있나"}
     C0 -->|"없음"| C1["failures : 검색에 사용할 핵심어가 없습니다"]
-    C0 -->|"있음"| C["규칙 search_posts 를 execute_calls 로 (후보라도 싣기)<br/>같은 인자 반복 · 3회 상한이면 차단되고 단계만 기록"]
-    C --> C2["record_results 로 steps · failures · tools_used 기록 → 상태에 합치기"]
+    C0 -->|"있음"| C["규칙 search_posts 를 execute_calls 로 (후보라도 싣기)<br/>같은 인자 반복 · 3회 상한이면 차단돼도 한 단계로 센다"]
+    C --> C2["record_results 로 steps · failures(차단 이유 포함) · tools_used 기록 → 상태에 합치기"]
     C1 --> D
     B -->|"아니오"| D
     C2 --> D{"intent"}
@@ -232,9 +234,14 @@ sequenceDiagram
             L-->>G: 고른 호출
             G->>G: 필수 tool · 관련 글 조회 몫을 남기고 자르기, 남은 호출이 없으면 규칙 호출
         end
-        G->>M: 고른 호출 실행 (LLM 은 MCP tool 5개와 로컬 rag_ask 중 무엇이든 고를 수 있다)
+        alt 최종 선택에 호출이 있음
+            G->>M: run_tools : 호출 실행 (LLM 은 MCP tool 5개와 로컬 rag_ask 중 무엇이든 고를 수 있다)
+            G->>G: check_result : 기록, max_steps 에 닿으면 루프 끝
+        else 호출 없음
+            G->>G: 루프 끝 (run_tools · check_result 건너뜀)
+        end
     end
-    Note over G: 호출이 없거나 max_steps 에 닿으면 compose 로
+    Note over G: 루프가 끝나면 compose 로
     Note over G,M: 규칙만으로 가면 detect_duplicate → suggest_tags → 관련 글 get_post 순서다.<br/>LLM 이 고르면 실행되는 호출과 순서가 달라진다 (시연 로그 : detect_duplicate · suggest_tags · get_post)
     G->>L: ComposeOut (개선 제목 · 안내문). 실패하면 대체 제목 · 규칙 문장 + failures
     G-->>A: result · answer · tools_used · failures · steps

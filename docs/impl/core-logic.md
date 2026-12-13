@@ -66,7 +66,7 @@ flowchart LR
 
 | 파일 | 함수 | 줄 | 역할 |
 |---|---|---|---|
-| `app/agent/intent.py` | `extract_post_id` | 35-43 | `#N` · `N번 글` · `제N번 글` 에서 1 ~ 2^63-1 안의 번호만 고른다 (범위 밖은 건너뜀) |
+| `app/agent/intent.py` | `extract_post_id` | 35-43 | `#N` · `N번 글` · `N번 게시글` · `제N번 글` 에서 1 ~ 2^63-1 안의 첫 번호를 고른다 (범위 밖은 건너뜀, 없으면 None) |
 | `app/agent/intent.py` | `extract_keyword` | 68-78 | 규칙 검색용 핵심어 : 불용어 · `#숫자` 를 빼고 토큰 끝 조사 한 글자를 떼어, 가장 긴 후보를 최대 100자로 |
 
 ### 필수 tool 보장과 규칙 호출
@@ -99,10 +99,10 @@ flowchart LR
 | `app/mcp/tools.py` | `search_posts` | 82-102 | 키워드 · 태그 · 기간 검색 |
 | `app/mcp/tools.py` | `summarize_thread` | 113-116 | 글 + 댓글 요약 (안에서 `get_post` 를 부른 뒤 Gemini 생성) |
 | `app/mcp/tools.py` | `get_post` | 105-110 | 글 + 댓글 조회 |
-| `app/agent/compose.py` | `_tool_results` | 17-29 | ToolMessage 에서 성공한 tool 의 최신 결과와 조회한 글을 모은다 |
-| `app/agent/compose.py` | `_write_with_llm` | 92-110 | 개선 제목 · 안내문을 LLM 구조화 출력으로 쓰고, 실패하면 대체 제목 · 규칙 문장 |
 | `app/agent/graph.py` | `build_graph` 안 `compose` | 416-438 | 필요하면 규칙 `search_posts` 를 한 번 실행 · 기록한 뒤 `compose_answer` 를 부른다 |
 | `app/agent/compose.py` | `needs_search_fallback` | 32-37 | 질문 답변에서 `rag_ask` · `search_posts` 가 모두 성공하지 않았는지 본다 (실제 대체 검색에는 남은 단계와 핵심어도 필요) |
+| `app/agent/compose.py` | `_tool_results` | 17-29 | ToolMessage 에서 성공한 tool 의 최신 결과와 조회한 글을 모은다 |
+| `app/agent/compose.py` | `_write_with_llm` | 92-110 | 개선 제목 · 안내문을 LLM 구조화 출력으로 쓰고, 실패하면 대체 제목 · 규칙 문장 |
 
 ### 색인 (오프라인, RAG 준비)
 
