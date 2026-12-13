@@ -95,6 +95,22 @@ def test_duplicate_check_new_topic_recommends_new_post(ctx):
     assert result["related_posts"] == []
 
 
+def test_failed_duplicate_check_has_no_recommendation(ctx, tmp_path):
+    ctx = replace(ctx, index_path=tmp_path / "missing")
+    draft = {"body": SAMPLE_POSTS[0]["body"]}
+    state, _ = run_graph_script(
+        ctx, tool_calls(("dup", "detect_duplicate", draft)), "끝", "끝",
+        mode="check", draft=draft,
+    )
+
+    assert state["result"]["duplicate"] is None
+    assert state["result"]["recommendation"] is None
+    assert state["result"]["target_post_id"] is None
+    attempt, = [step for step in state["steps"] if step["tool"] == "detect_duplicate"]
+    assert (attempt["ok"], attempt["source"]) == (False, "llm")
+    assert any(step["tool"] == "suggest_tags" for step in state["steps"])
+
+
 def test_check_draft_omits_populated_candidates_below_min_score(ctx):
     draft = {"body": "점심 메뉴를 고민한다"}
     state, _ = run_graph_script(
@@ -126,8 +142,8 @@ def test_check_draft_result_has_every_field(ctx):
     assert "운영체제" in result["suggested_tags"]
     top = result["related_posts"][0]
     assert (top["post_id"], top["comment_count"]) == (1, 1)
-    assert state["tools_used"] == ["detect_duplicate", "get_post", "suggest_tags"]
-    assert last_line(state["answer"]) == "사용한 tool: detect_duplicate, get_post, suggest_tags"
+    assert state["tools_used"] == ["detect_duplicate", "suggest_tags", "get_post"]
+    assert "사용한 tool: detect_duplicate, suggest_tags, get_post" in state["answer"].splitlines()
 
 
 def test_writing_help_result(ctx):
@@ -152,7 +168,7 @@ def test_thread_summary_with_post_id(ctx):
     assert last_line(state["answer"]) == "사용한 tool: get_post, summarize_thread"
 
 
-def test_thread_summary_rejects_wrong_args_and_recovers_with_rules(ctx):
+def test_thread_summary_rejects_wrong_args_without_retrying_attempted_tools(ctx):
     state, _ = run_graph_script(
         ctx, tool_calls(("wrong-get", "get_post", {"post_id": 2}),
                         ("wrong-sum", "summarize_thread", {"post_id": 2})),
@@ -160,10 +176,9 @@ def test_thread_summary_rejects_wrong_args_and_recovers_with_rules(ctx):
     )
     assert [(step["tool"], step["ok"], step["source"]) for step in state["steps"]] == [
         ("get_post", False, "llm"), ("summarize_thread", False, "llm"),
-        ("get_post", True, "rules"), ("summarize_thread", True, "rules"),
     ]
-    assert state["tools_used"] == ["get_post", "summarize_thread"]
-    assert state["result"] == {"post": SAMPLE_POSTS[0], "summary": "가짜 답변"}
+    assert state["tools_used"] == []
+    assert state["result"] == {"post": None, "summary": None}
     assert len(state["failures"]) == 2
     for failure in state["failures"]:
         assert "대상 글 번호 1" in failure
@@ -186,8 +201,7 @@ def test_thread_summary_rejects_result_with_wrong_id(ctx, monkeypatch):
     assert state["steps"][1]["ok"] is False
     assert "대상 글 번호 1" in state["steps"][1]["summary"]
     assert "2" in state["steps"][1]["summary"]
-    assert state["steps"][2]["source"] == "rules"
-    assert state["steps"][2]["summary"] == "같은 호출 반복 차단: summarize_thread"
+    assert len(state["steps"]) == 2
 
 
 def test_thread_summary_without_post_id_lists_candidates(ctx):
@@ -260,6 +274,6 @@ def test_run_request_without_a_model_finishes_with_rules(ctx, monkeypatch):
     draft = {"body": SAMPLE_POSTS[0]["body"]}
     result = run.run_request("점검해줘", draft, "check", None, ctx)
     assert result["intent"] == "check_draft"
-    assert result["tools_used"] == ["detect_duplicate", "get_post", "suggest_tags"]
+    assert result["tools_used"] == ["detect_duplicate", "suggest_tags", "get_post"]
     assert result["result"]["improved_title"] == SAMPLE_POSTS[0]["body"][:40]
     assert any(item.startswith("답변 작성 LLM 실패") for item in result["failures"])

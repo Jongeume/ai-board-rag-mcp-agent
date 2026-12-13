@@ -1,3 +1,4 @@
+from itertools import chain, count
 from pathlib import Path
 
 import pytest
@@ -108,9 +109,10 @@ def test_agent_run_reports_invalid_tool_call_and_recovers(client, board, monkeyp
     data = response.get_json()
     assert data["result"] == {"post": SAMPLE_POSTS[0], "summary": "가짜 답변"}
     assert all(step["source"] == "rules" for step in data["steps"])
-    failure, = data["failures"]
+    failure, supplement = data["failures"]
     assert "summarize_thread" in failure
     assert "JSON 구문 오류" in failure and "닫는 괄호 누락" in failure
+    assert supplement == "필수 tool 미호출로 규칙 보충: get_post, summarize_thread"
     assert "JSON 구문 오류 닫는 괄호 누락" in data["answer"].splitlines()[-1]
 
 
@@ -154,6 +156,7 @@ def test_agent_run_accepts_sqlite_id_edges(client, board, monkeypatch, post_id):
     assert [step["ok"] for step in data["steps"]] == [post_id == 1] * 2
     if post_id != 1:
         assert data["failures"] == [
+            "필수 tool 미호출로 규칙 보충: get_post, summarize_thread",
             "get_post: 게시글을 찾을 수 없습니다", "summarize_thread: 게시글을 찾을 수 없습니다",
         ]
 
@@ -212,6 +215,44 @@ def test_agent_run_check_example(client, board, monkeypatch):
     assert (data["steps"][-1]["tool"], data["steps"][-1]["args"]) == ("get_post", {"post_id": 1})
     top = result["related_posts"][0]
     assert (top["post_id"], top["title"], top["comment_count"]) == (1, SAMPLE_POSTS[0]["title"], 1)
+
+
+@pytest.mark.parametrize(("intent", "required"), [
+    ("check_draft", {"detect_duplicate", "suggest_tags"}),
+    ("duplicate_check", {"detect_duplicate"}),
+    ("writing_help", {"suggest_tags"}),
+    ("rag_qa", {"rag_ask"}),
+    ("thread_summary", {"get_post", "summarize_thread"}),
+])
+def test_agent_run_reserves_steps_for_required_tools(client, board, monkeypatch, intent, required):
+    searches = (
+        tool_calls((f"search-{i}", "search_posts", {"keyword": f"프로세스 {i}"}))
+        for i in count()
+    )
+    routes = [] if intent == "check_draft" else [{"intent": intent}]
+    use_model(monkeypatch, FakeToolModel(messages=chain(routes, searches)))
+    draft = {"title": SAMPLE_POSTS[0]["title"], "body": SAMPLE_POSTS[0]["body"]}
+    body = {"request": draft["body"], "draft": draft}
+    if intent == "check_draft":
+        body["mode"] = "check"
+    elif intent == "thread_summary":
+        body["post_id"] = 1
+
+    response = post(client, **body)
+
+    assert response.status_code == 200
+    data = response.get_json()
+    assert data["intent"] == intent
+    assert required <= set(data["tools_used"])
+    assert 0 < len(data["steps"]) <= 6
+    assert all(step["source"] == "rules" for step in data["steps"] if step["tool"] in required)
+    assert any(failure.startswith("필수 tool 미호출로 규칙 보충: ") for failure in data["failures"])
+    if intent == "check_draft":
+        result = data["result"]
+        assert result["duplicate"] is not None
+        assert result["related_posts"][0]["post_id"] == 1
+        assert result["improved_title"] == draft["title"]
+        assert "운영체제" in result["suggested_tags"]
 
 
 def test_agent_run_writes_no_logs_in_repo(client, board, monkeypatch, app):

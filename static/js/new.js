@@ -59,9 +59,13 @@ function showCheck(data) {
     checkRelated.append(row);
   }
 
-  checkRecommendation.textContent = result.recommendation === "comment"
-    ? `제안 : 새 글 대신 #${result.target_post_id} 에 댓글을 남겨 보세요`
-    : "제안 : 새 글로 올려도 됩니다";
+  if (result.recommendation === null) {
+    checkRecommendation.textContent = "제안 : 중복 점검을 하지 못해 제안할 수 없습니다";
+  } else if (result.recommendation === "comment") {
+    checkRecommendation.textContent = `제안 : 새 글 대신 #${result.target_post_id} 에 댓글을 남겨 보세요`;
+  } else {
+    checkRecommendation.textContent = "제안 : 새 글로 올려도 됩니다";
+  }
   checkTitle.textContent = result.improved_title ?? "";
   checkTags.textContent = (result.suggested_tags ?? []).join(", ");
   applyTitleButton.disabled = !checkTitle.textContent;

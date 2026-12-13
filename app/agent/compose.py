@@ -51,7 +51,7 @@ def fallback_title(draft, request) -> str:
 def _duplicate_parts(results, posts, min_score):
     found = results.get("detect_duplicate")
     if found is None:
-        return None, [], "new_post", None
+        return None, [], None, None
     related = [
         {
             "post_id": hit["post_id"], "title": hit["title"], "score": hit["score"],

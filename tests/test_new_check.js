@@ -62,7 +62,7 @@ test("a pending or failed recheck makes both previous suggestions unavailable", 
   assert.equal(form.elements.tags.value, "새 태그");
 
   fetchResult = Promise.resolve({
-    result: { improved_title: "새 제안", suggested_tags: [] },
+    result: { duplicate: null, recommendation: null, improved_title: "새 제안", suggested_tags: [] },
     tools_used: [],
     failures: [],
   });
@@ -70,4 +70,5 @@ test("a pending or failed recheck makes both previous suggestions unavailable", 
   assert.equal(titleButton.disabled, false);
   assert.equal(tagsButton.disabled, true);
   assert.equal(item("ai-check-error").textContent, "");
+  assert.equal(item("ai-check-recommendation").textContent, "제안 : 중복 점검을 하지 못해 제안할 수 없습니다");
 });

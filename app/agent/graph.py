@@ -68,26 +68,35 @@ def _related_ids(state, min_score):
     return []
 
 
-def _rule_calls(state, ctx, continuing):
-    required = _required(state)
-    successful = state["tools_used"]
+def _budget_calls(calls, required, missing, remaining):
+    first_attempts = {}
+    for index, call in enumerate(calls):
+        if call["name"] in missing:
+            first_attempts.setdefault(call["name"], index)
+    reserve = len(missing) - len(first_attempts)
+    limit = max(0, remaining - reserve)
+    needed = set(first_attempts.values())
+    # Keep one call per missing tool first if the required calls alone exceed the budget.
+    prioritized = sorted(range(len(calls)), key=lambda i: (i not in needed, calls[i]["name"] not in required))
+    return [calls[i] for i in sorted(prioritized[:limit])]
+
+
+def _rule_calls(state, ctx, missing):
     draft = state.get("draft") or {}
     body = draft.get("body") or ""
     draft_args = {"body": body if body.strip() else state["request"]}
     if draft.get("title"):
         draft_args["title"] = draft["title"]
 
-    if state["intent"] == "check_draft" and "detect_duplicate" not in successful and not continuing:
+    if state["intent"] == "check_draft" and "detect_duplicate" in missing:
         # Candidate IDs become available after this part of the rule pass.
         return [("detect_duplicate", draft_args)], []
 
     candidate_ids = _related_ids(state, ctx.min_score) if state["intent"] == "check_draft" else []
     fetched_ids = {step["args"]["post_id"] for step in state["steps"] if step["tool"] == "get_post" and step["ok"]}
-    calls = [("get_post", {"post_id": post_id}) for post_id in candidate_ids if post_id not in fetched_ids]
+    calls = []
     failures = []
-    for name in required:
-        if name in successful or (continuing and name == "detect_duplicate"):
-            continue
+    for name in missing:
         if name == "search_posts":
             keyword = extract_keyword(state["request"])
             if keyword is None:
@@ -101,6 +110,7 @@ def _rule_calls(state, ctx, continuing):
         else:
             args = draft_args
         calls.append((name, args))
+    calls.extend(("get_post", {"post_id": post_id}) for post_id in candidate_ids if post_id not in fetched_ids)
     return calls, failures
 
 
@@ -155,6 +165,9 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=6, *, checkpointer=Non
 
     async def select_tool(state):
         steps = state["steps"]
+        required = _required(state)
+        attempted = {step["tool"] for step in steps}
+        missing = [name for name in required if name not in attempted]
         continuing = bool(
             state["intent"] == "check_draft" and steps
             and steps[-1]["tool"] == "detect_duplicate" and steps[-1]["source"] == "rules"
@@ -165,7 +178,6 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=6, *, checkpointer=Non
             try:
                 if model is None:
                     raise llm.LLMError(state.get("model_error", NO_CHAT_MODEL))
-                required = ", ".join(_required(state))
                 draft_instructions = ""
                 if state["intent"] == "check_draft":
                     related_ids = _related_ids(state, ctx.min_score)
@@ -174,7 +186,8 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=6, *, checkpointer=Non
                 prompt = SystemMessage(content=(
                     "게시판 도우미입니다. 결과를 확인하며 필요한 tool을 고르고, 완료하면 tool 호출 없이 끝내세요.\n"
                     "본문 인자는 초안 본문을 사용하고, 초안 본문이 없으면 요청을 사용하세요.\n"
-                    f"요청 유형: {state['intent']}\n필수 tool: {required}\n대상 글 번호: {state.get('post_id')}\n"
+                    f"요청 유형: {state['intent']}\n필수 tool: {', '.join(required)}\n"
+                    f"대상 글 번호: {state.get('post_id')}\n"
                     f"{draft_instructions}"
                     f"초안: {json.dumps(state.get('draft'), ensure_ascii=False)}"
                 ))
@@ -199,20 +212,24 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=6, *, checkpointer=Non
             except Exception as exc:
                 failures.append(f"tool 선택 LLM 실패: {str(exc) or type(exc).__name__}")
 
+        remaining = max_steps - state["step_count"]
+        selected = _budget_calls(selection.tool_calls, required, missing, remaining)
         supplemented = state["supplemented"]
         source = "llm"
-        if not selection.tool_calls and (continuing or not supplemented):
-            calls, rule_failures = _rule_calls(state, ctx, continuing)
+        if not selected and (missing or continuing or not supplemented):
+            calls, rule_failures = _rule_calls(state, ctx, missing)
             failures.extend(rule_failures)
             supplemented = True
             if calls:
+                if missing:
+                    failures.append(f"필수 tool 미호출로 규칙 보충: {', '.join(missing)}")
                 source = "rules"
                 selection = AIMessage(content="", additional_kwargs={"source": source}, tool_calls=[
                     {"name": name, "args": args, "id": f"rules-{uuid4().hex}"} for name, args in calls
                 ])
+                selected = selection.tool_calls[:remaining]
 
-        remaining = max_steps - state["step_count"]
-        calls = [{**call, "id": call["id"] or uuid4().hex} for call in selection.tool_calls[:remaining]]
+        calls = [{**call, "id": call["id"] or uuid4().hex} for call in selected]
         selection = selection.model_copy(update={"tool_calls": calls, "invalid_tool_calls": []})
         failures = [failure for i, failure in enumerate(failures)
                     if failure not in state["failures"] and failure not in failures[:i]]
