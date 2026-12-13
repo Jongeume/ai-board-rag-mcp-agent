@@ -132,14 +132,14 @@ flowchart TD
     C --> D["invalid_tool_calls → failures"]
     D --> E["호출 거르기<br/>규칙 재시도도 실패한 필수 tool → skipped_tools (로그)<br/>64비트 밖 정수 · 순환 참조 · JSON · 체크포인트 저장 불가 인자 → failures"]
     E --> BUD
-    F1 --> BUD["_budget_calls : LLM 호출에 쓸 단계 = max(0, 남은 단계 − len(pending) − detail_reserve)<br/>detail_reserve = detail_ids 가 None 이거나 비어 있지 않으면 1, 아니면 0<br/>그 안에서 필수 tool 첫 시도를 먼저 남긴다"]
+    F1 --> BUD["_budget_calls : LLM 호출에 쓸 단계 = max(0, 남은 단계 − len(pending) − detail_reserve)<br/>detail_reserve = detail_ids 가 None 이거나 비어 있지 않으면 1, 아니면 0<br/>고르는 우선순위 : 아직 시도 안 한 pending 필수 tool 의 첫 호출 → 그 밖의 필수 tool 호출 → 나머지<br/>고른 호출은 원래 순서로 실행"]
     BUD --> CK["_checkpoint_selection : 남긴 호출만 담아 저장 가능한지 보고, 안 되면 필드별로 붙여 보기<br/>(호출을 걸렀으면 위치 기반 서명 블록도 뺀다)"]
     CK -->|"통째로 저장 불가"| CK3["저장 가능한 필드만 남김<br/>failures : tool 선택 LLM 실패: 저장할 수 없는 값이 있어 버린 필드: …"]
     CK -->|"예외"| CK2["호출만 담은 최소 메시지 + failures"]
     CK3 --> G
     CK -->|"저장 가능"| G{"남은 호출이 없고, (pending 이 있거나 check_draft 인가)"}
     CK2 --> G
-    G -->|"예"| RULE["_rule_calls : 규칙 호출 만들기 (pending 필수 tool + 미처리 관련 글 get_post)<br/>search_posts 인데 핵심어가 없으면 호출 대신 failures : 검색에 사용할 핵심어가 없습니다<br/>→ 남은 단계 수만큼 자르기"]
+    G -->|"예"| RULE["_rule_calls : check_draft 이고 detect_duplicate 가 pending 이면 그 하나만<br/>그 밖에는 pending 필수 tool + 미처리 관련 글 get_post<br/>search_posts 인데 핵심어가 없으면 호출 대신 failures : 검색에 사용할 핵심어가 없습니다<br/>→ 남은 단계 수만큼 자르기"]
     RULE --> RL{"자른 뒤 규칙 호출이 남았나"}
     RL -->|"예"| RS["새 메시지 source = rules, 로그 supplemented_tools"]
     RL -->|"아니오"| H
@@ -147,7 +147,7 @@ flowchart TD
     G -->|"아니오"| H["메시지 id 가 이미 있으면 새 id, 이미 있는 실패 문구는 빼기"]
 ```
 
-- 단계 예약 : 남은 단계에서 `pending` 수(필수 tool 마다 규칙 재시도 한 번 몫)와 `detail_reserve`(0 또는 1)를 뺀 만큼만 LLM 호출을 실행한다 (0 아래로는 내려가지 않는다). LLM 이 다른 tool 을 여러 개 몰아 넣거나 같은 tool 만 반복해도, 필수 tool 과 관련 글 조회를 규칙으로 시도할 단계가 남는다.
+- 단계 예약 : 남은 단계에서 `pending` 수(필수 tool 마다 규칙 재시도 한 번 몫)와 `detail_reserve`(0 또는 1)를 뺀 만큼만 LLM 호출을 실행한다 (0 아래로는 내려가지 않는다). LLM 이 다른 tool 을 여러 개 몰아 넣거나 같은 tool 만 반복해도, 필수 tool 과 관련 글 조회를 규칙으로 시도할 단계가 남는다. 예산에서 잘린 LLM 호출은 실행하지 않으며 `steps` · `failures` 에도 남지 않는다.
 - 규칙 호출은 LLM 이 고른 호출이 남지 않았고 `pending` 이 있거나 `check_draft` 일 때 만든다 (LLM 이 tool 없이 끝내려 하거나, 모델 없음 · 예외, 단계 예약으로 모두 잘림). 미처리 관련 글 번호가 있을 때만 상세 `get_post` 를 뒤에 붙이고, 만든 호출은 남은 단계만큼만 실행한다. 필수 tool 마다 규칙 시도는 한 번이라(`_rule_attempts`), 규칙 재시도도 실패하면 더 부르지 않는다.
 - `continuing` : 직전 `steps` 항목이 `source="rules"` 인 `detect_duplicate` 이면 LLM 을 건너뛰고 바로 규칙 호출을 만든다.
 - `_rule_calls` 가 만드는 호출
@@ -177,7 +177,7 @@ flowchart TD
     F2 -->|"아니오"| X3
     F2 -->|"예"| OK
     X1 & X2 & X4 & X5 & X3 --> PD
-    OK --> PD["ToolMessage 추가. 성공했거나 이번이 필수 tool 의 첫 규칙 시도면 이번 묶음의 pending 에서 제거 → 다음 호출"]
+    OK --> PD["성공했거나 이번이 필수 tool 의 첫 규칙 시도면 이번 묶음의 pending 에서 제거 → ToolMessage 추가 → 다음 호출"]
 ```
 
 - tool 응답은 `ok is True` 와 `result`, 또는 `ok is False` 와 문자열 `error.message` 여야 한다. 아니면 `internal_error`, LLM · 색인 예외는 `upstream_error` 로 바꾼다.
@@ -205,9 +205,9 @@ flowchart TD
     C1 --> D
     B -->|"아니오"| D
     C2 --> D{"intent"}
-    D -->|"rag_qa"| Q["rag_ask 결과(answer · sources · insufficient), 없으면 후보 글 목록"]
+    D -->|"rag_qa"| Q["rag_ask 결과(answer · sources · insufficient)<br/>없으면 result.candidates + 답변 '근거 기반 답변을 만들지 못했습니다.' (후보가 있으면 목록 추가)"]
     D -->|"thread_summary, 글 번호 있음"| S["post · summary (각각 성공 결과 또는 null)"]
-    D -->|"thread_summary, 글 번호 없음"| S2["result.candidates (search_posts 후보)<br/>답변 : 게시글 번호가 필요합니다 + 후보, failures 에도 기록"]
+    D -->|"thread_summary, 글 번호 없음"| S2["result.candidates (search_posts 후보)<br/>답변 '게시글 번호가 필요합니다. 번호를 알려 주세요.' (후보가 있으면 목록 추가)<br/>failures 에 '게시글 번호가 필요합니다'"]
     D -->|"duplicate_check"| U["duplicate · related_posts · recommendation · target_post_id<br/>안내문은 LLM (ComposeOut)"]
     D -->|"writing_help"| W["improved_title · suggested_tags<br/>제목과 안내문은 LLM"]
     D -->|"check_draft"| CD["중복 결과 + improved_title + suggested_tags<br/>제목과 안내문은 LLM"]
@@ -235,13 +235,20 @@ sequenceDiagram
         alt 직전 단계가 규칙의 detect_duplicate (continuing)
             G->>G: 규칙 : 남은 필수 tool + 관련 글 get_post
         else 그 밖
-            G->>L: select_tool (tool calling)
-            L-->>G: 고른 호출
+            alt 채팅 모델 있음
+                G->>L: select_tool (tool calling)
+                L-->>G: 고른 호출
+            else 모델 없음
+                G->>G: failures : tool 선택 LLM 실패
+            end
             G->>G: 필수 tool · 관련 글 조회 몫을 남기고 자르기, 남은 호출이 없으면 규칙 호출
         end
         alt 최종 선택에 호출이 있음
-            G->>G: run_tools : 반복 · 상한 · 예약 · 대상 글 가드레일 (차단된 호출은 tool 에 보내지 않음)
-            G->>M: 통과한 호출만 실행 (LLM 은 MCP tool 5개와 로컬 rag_ask 중 무엇이든 고를 수 있다)
+            loop run_tools : 호출마다 반복 · 상한 · 예약 · 대상 글 가드레일
+                opt 가드레일 통과
+                    G->>M: 호출 실행 (MCP tool 5개 또는 로컬 rag_ask)
+                end
+            end
             G->>G: check_result : 기록, max_steps 에 닿으면 루프 끝
         else 호출 없음
             G->>G: 루프 끝 (run_tools · check_result 건너뜀)
