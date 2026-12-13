@@ -73,7 +73,7 @@ flowchart TD
     D -->|"누락 또는 null"| G
     E -->|"있음"| G{"post_id 필드가 없거나 null, 또는 1 ~ 2^63-1 정수인가"}
     G -->|"아니오"| X5["400 post_id는 1부터 9223372036854775807까지의 정수여야 합니다"]
-    G -->|"예"| F{"post_id 가 null 이고 mode 가 없나"}
+    G -->|"예"| F{"post_id 와 mode 가 모두 누락 또는 null 인가"}
     F -->|"예"| F2["extract_post_id : 요청 본문에서 범위 안 글 번호 추출 (없으면 null)"]
     F -->|"아니오"| H
     F2 --> H["run_request(data[request] 원본, draft, mode, post_id, context_from_app(current_app))"]
@@ -134,8 +134,10 @@ flowchart TD
     E --> BUD
     F1 --> BUD["_budget_calls : LLM 호출에 쓸 단계 = max(0, 남은 단계 − len(pending) − detail_reserve)<br/>detail_reserve = detail_ids 가 None 이거나 비어 있지 않으면 1, 아니면 0<br/>그 안에서 필수 tool 첫 시도를 먼저 남긴다"]
     BUD --> CK["_checkpoint_selection : 남긴 호출만 담아 저장 가능한지 보고, 안 되면 필드별로 붙여 보기<br/>(호출을 걸렀으면 위치 기반 서명 블록도 뺀다)"]
+    CK -->|"통째로 저장 불가"| CK3["저장 가능한 필드만 남김<br/>failures : tool 선택 LLM 실패: 저장할 수 없는 값이 있어 버린 필드: …"]
     CK -->|"예외"| CK2["호출만 담은 최소 메시지 + failures"]
-    CK --> G{"남은 호출이 없고, (pending 이 있거나 check_draft 인가)"}
+    CK3 --> G
+    CK -->|"저장 가능"| G{"남은 호출이 없고, (pending 이 있거나 check_draft 인가)"}
     CK2 --> G
     G -->|"예"| RULE["_rule_calls : 규칙 호출 만들기 (pending 필수 tool + 미처리 관련 글 get_post)<br/>search_posts 인데 핵심어가 없으면 호출 대신 failures : 검색에 사용할 핵심어가 없습니다<br/>→ 남은 단계 수만큼 자르기"]
     RULE --> RL{"자른 뒤 규칙 호출이 남았나"}
@@ -159,9 +161,9 @@ flowchart TD
 ```mermaid
 flowchart TD
     A["호출 하나"] --> B{"같은 tool + 같은 인자를 이미 시도했나<br/>(필수 tool 의 첫 규칙 재시도는 예외)"}
-    B -->|"예"| X1["오류 ToolMessage : blocked 같은 호출 반복 차단"]
+    B -->|"예"| X1["오류 ToolMessage : blocked 같은 호출 반복 차단: 이름"]
     B -->|"아니오"| C{"이 tool 의 call_counts 가 3 이상인가"}
-    C -->|"예"| X2["오류 ToolMessage : blocked tool 별 상한(3회) 차단"]
+    C -->|"예"| X2["오류 ToolMessage : blocked tool 별 상한(3회) 차단: 이름"]
     C -->|"아니오"| C2{"LLM 호출이 상한의 마지막 1회(3번째)를 쓰려 하는데<br/>그 tool 이 pending 필수 tool 이거나,<br/>관련 글 조회 몫이 예약돼 있고 요청 글이 미처리 관련 글이 아닌 get_post 인가"}
     C2 -->|"예, pending 필수 tool"| X4["오류 ToolMessage : blocked 규칙 재시도 몫을 남기기 위해 호출 차단: 이름"]
     C2 -->|"예, get_post"| X5["오류 ToolMessage : blocked 관련 글 상세 조회 몫을 남기기 위해 호출 차단: get_post"]
@@ -174,6 +176,8 @@ flowchart TD
     F -->|"예"| F2{"결과 글 번호가 int 이고 = 대상인가"}
     F2 -->|"아니오"| X3
     F2 -->|"예"| OK
+    X1 & X2 & X4 & X5 & X3 --> PD
+    OK --> PD["ToolMessage 추가. 성공했거나 이번이 필수 tool 의 첫 규칙 시도면 이번 묶음의 pending 에서 제거 → 다음 호출"]
 ```
 
 - tool 응답은 `ok is True` 와 `result`, 또는 `ok is False` 와 문자열 `error.message` 여야 한다. 아니면 `internal_error`, LLM · 색인 예외는 `upstream_error` 로 바꾼다.
@@ -202,11 +206,12 @@ flowchart TD
     B -->|"아니오"| D
     C2 --> D{"intent"}
     D -->|"rag_qa"| Q["rag_ask 결과(answer · sources · insufficient), 없으면 후보 글 목록"]
-    D -->|"thread_summary"| S["post + summary (성공한 결과가 없으면 각각 null), 글 번호가 없으면 '게시글 번호가 필요합니다' + 후보"]
+    D -->|"thread_summary, 글 번호 있음"| S["post · summary (각각 성공 결과 또는 null)"]
+    D -->|"thread_summary, 글 번호 없음"| S2["result.candidates (search_posts 후보)<br/>답변 : 게시글 번호가 필요합니다 + 후보, failures 에도 기록"]
     D -->|"duplicate_check"| U["duplicate · related_posts · recommendation · target_post_id<br/>안내문은 LLM (ComposeOut)"]
     D -->|"writing_help"| W["improved_title · suggested_tags<br/>제목과 안내문은 LLM"]
     D -->|"check_draft"| CD["중복 결과 + improved_title + suggested_tags<br/>제목과 안내문은 LLM"]
-    Q & S & U & W & CD --> F["append_footer : 사용한 tool · 실패한 단계"]
+    Q & S & S2 & U & W & CD --> F["append_footer : 사용한 tool · 실패한 단계"]
     F --> G["_log compose · _log_final"]
 ```
 
@@ -235,7 +240,8 @@ sequenceDiagram
             G->>G: 필수 tool · 관련 글 조회 몫을 남기고 자르기, 남은 호출이 없으면 규칙 호출
         end
         alt 최종 선택에 호출이 있음
-            G->>M: run_tools : 호출 실행 (LLM 은 MCP tool 5개와 로컬 rag_ask 중 무엇이든 고를 수 있다)
+            G->>G: run_tools : 반복 · 상한 · 예약 · 대상 글 가드레일 (차단된 호출은 tool 에 보내지 않음)
+            G->>M: 통과한 호출만 실행 (LLM 은 MCP tool 5개와 로컬 rag_ask 중 무엇이든 고를 수 있다)
             G->>G: check_result : 기록, max_steps 에 닿으면 루프 끝
         else 호출 없음
             G->>G: 루프 끝 (run_tools · check_result 건너뜀)
@@ -243,7 +249,11 @@ sequenceDiagram
     end
     Note over G: 루프가 끝나면 compose 로
     Note over G,M: 규칙만으로 가면 detect_duplicate → suggest_tags → 관련 글 get_post 순서다.<br/>LLM 이 고르면 실행되는 호출과 순서가 달라진다 (시연 로그 : detect_duplicate · suggest_tags · get_post)
-    G->>L: ComposeOut (개선 제목 · 안내문). 실패하면 대체 제목 · 규칙 문장 + failures
+    alt 채팅 모델 있음
+        G->>L: ComposeOut (개선 제목 · 안내문). 실패하면 대체 제목 · 규칙 문장 + failures
+    else 모델 없음
+        G->>G: 대체 제목 · 규칙 문장 + failures
+    end
     G-->>A: result · answer · tools_used · failures · steps
     A-->>U: JSON
     U->>U: 중복 가능성 · 관련 글 · 제안 · 개선 제목 · 추천 태그 · 사용 tool · 실패한 단계 표시
@@ -302,7 +312,7 @@ node --test tests/test_new_check.js
 | `e6228e0` | tool 선택 메시지 메타데이터 보존과 "#0" 뒤 글 번호 인식 |
 | `163e478` | tool 선택 메시지 전체에서 64비트 밖 정수 검사 |
 | `ed5e7b6` | 빠진 필수 tool 을 규칙으로 불러 채우기, 중복 점검 실패 시 제안 null |
-| `aed1870` | 본문의 `#0` · 범위 밖 글 번호를 일반 질문으로, 번호 표기 넓히기 |
+| `aed1870` | 본문에서 `#0` · 범위 밖 번호를 건너뛰고(400 아님), 지원하는 번호 표기 늘리기 |
 | `bd197e6` | tool 선택 메시지를 체크포인트 직렬화기로 검사하고 저장 가능한 메타데이터 지키기 |
 | `dbb4c33` | 글쓰기 화면 실패한 단계 표시 JS 테스트 |
 | `0a36c6c` | 실패한 필수 tool 규칙 재시도, 관련 글 조회 몫, 보충 문구를 실패에서 빼기 |
