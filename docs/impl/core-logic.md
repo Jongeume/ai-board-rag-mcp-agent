@@ -41,7 +41,7 @@ flowchart LR
 | `app/agent/graph.py` | `build_graph` 안 `select_tool` | 241-334 | LLM 에게 tool 을 고르게 하고(273), 위험한 호출을 거르고(278-), 필수 tool 몫 단계를 남겨 자르고(304-), 남은 호출이 없고 보충할 필수 tool 이 있거나 `check_draft` 이면 규칙 호출을 만든다(316-) |
 | `app/agent/graph.py` | `build_graph` 안 `execute_calls` | 336-382 | 호출마다 가드레일을 거쳐 실행 : 같은 호출 반복 차단(349) · tool 별 상한 · 규칙 재시도 몫 보호 · 댓글 요약 대상 글 검사 → `_tool_response`(365) |
 | `app/agent/graph.py` | `build_graph` 안 `record_results` | 388-409 | 실행 결과를 `steps` · `tools_used` · `failures` 에 기록하고, 상한에 닿았는데 실패 · 미완료 필수 tool 이 있으면 최대 반복 문구를 남긴다 |
-| `app/agent/graph.py` | `_tool_response` | 212-227 | tool 하나를 실제로 부르고 응답을 `{"ok": ...}` 형식으로 맞춘다 (LLM · 색인 예외 → `upstream_error`) |
+| `app/agent/graph.py` | `_tool_response` | 212-227 | tool 하나를 실제로 부르고 응답을 `{"ok": ...}` 형식으로 맞춘다 (`LLMError` · 색인 없음 · 색인 불일치 → `upstream_error`, 그 밖 예외 → `internal_error`) |
 
 ### 검색과 답변 생성 (RAG)
 
@@ -102,7 +102,7 @@ flowchart LR
 | `app/agent/graph.py` | `build_graph` 안 `compose` | 416-438 | 필요하면 규칙 `search_posts` 를 한 번 실행 · 기록한 뒤 `compose_answer` 를 부른다 |
 | `app/agent/compose.py` | `needs_search_fallback` | 32-37 | 질문 답변에서 `rag_ask` · `search_posts` 가 모두 성공하지 않았는지 본다 (실제 대체 검색에는 남은 단계와 핵심어도 필요) |
 | `app/agent/compose.py` | `_tool_results` | 17-29 | ToolMessage 에서 성공한 tool 의 최신 결과와 조회한 글을 모은다 |
-| `app/agent/compose.py` | `_write_with_llm` | 92-110 | 개선 제목 · 안내문을 LLM 구조화 출력으로 쓰고, 실패하면 대체 제목 · 규칙 문장 |
+| `app/agent/compose.py` | `_write_with_llm` | 92-110 | 개선 제목 · 안내문을 LLM 구조화 출력으로 쓰고, 실패하면 대체 제목 · 규칙 문장을 돌려준다 (`duplicate_check` 는 안내문만 쓴다) |
 
 ### 색인 (오프라인, RAG 준비)
 

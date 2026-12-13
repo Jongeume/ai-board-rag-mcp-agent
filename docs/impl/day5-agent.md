@@ -26,7 +26,7 @@
 - 가드레일
 	- 최대 단계 `max_steps = 6` (실행기에 넘어간 호출 수 기준, 반복 · 상한으로 차단된 호출도 포함)
 	- 같은 tool + 같은 인자 반복 차단 (`seen_calls`)
-	- tool 별 실행 상한 `TOOL_LIMIT = 3` (`call_counts`). 아직 보충할 필수 tool 의 3번째 LLM 호출은 막는다 (규칙 재시도 몫). 관련 글 조회 몫이 예약돼 있으면 3번째 LLM `get_post` 는 묶음 시작 시점의 미처리 관련 글에 대한 것만 허용한다 (그래서 둘째 후보가 마지막 몫을 쓰면 첫째 후보의 규칙 조회가 상한에 막힐 수 있다)
+	- tool 별 실행 상한 `TOOL_LIMIT = 3` (`call_counts`). 아직 보충할 필수 tool 의 3번째 LLM 호출은 막는다 (규칙 재시도 몫). 관련 글 조회 몫이 예약돼 있으면 3번째 LLM `get_post` 는 묶음 시작 시점의 미처리 관련 글에 대한 것만 허용한다 (그래서 둘째 후보가 마지막 몫을 쓰면 첫째 후보의 규칙 조회가 상한에 막힐 수 있다). 이 두 예약 차단은 선택 메시지의 `source` 가 `llm`(키가 없을 때의 기본값)일 때만 적용한다
 	- 필수 tool 단계 예약 `_budget_calls` + 규칙 호출 `_rule_calls` (위 참고)
 	- 댓글 요약은 대상 글 번호와 tool 인자 · 결과의 글 번호가 같은지 확인 (`target_mismatch`)
 	- LLM 이 고른 tool 인자에 64비트 밖 정수 · 순환 참조가 있거나 JSON · 체크포인트로 저장할 수 없으면 실행 전에 빼고 실패로 기록 (`_out_of_int64` · `_can_checkpoint`)
@@ -154,7 +154,7 @@ flowchart TD
 	- `check_draft` 에서 `detect_duplicate` 가 `pending` 이면 : `detect_duplicate` 하나만. 관련 글 번호는 그 결과가 있어야 알 수 있기 때문이다.
 	- 그 밖 : `pending` 필수 tool 을 먼저, 그다음 아직 조회하지 않은 관련 글의 `get_post` (예산이 모자라면 필수 tool 이 먼저 남는다)
 	- 인자 : `search_posts` 는 `extract_keyword` 의 가장 긴 핵심어, `rag_ask` 는 요청 전체, `get_post` · `summarize_thread` 는 대상 글 번호, 초안 tool 은 초안 본문(없으면 요청)과 제목
-- 규칙 보충은 실패가 아니므로 `failures` 에 넣지 않는다. `select_tool` 로그 줄의 `supplemented_tools` · `skipped_tools` 와 `steps` 의 `source: "rules"` 로 확인한다.
+- 규칙 보충은 실패가 아니므로 `failures` 에 넣지 않는다. `select_tool` 로그 줄의 `supplemented_tools`(규칙으로 만든 호출 이름)와 `steps` 의 `source: "rules"` 로 확인한다. `skipped_tools` 에는 규칙 시도까지 실패해 이후 LLM 선택에서 걸러낸 필수 tool 이 남는다.
 
 ### run_tools (`execute_calls`)
 
@@ -164,7 +164,7 @@ flowchart TD
     B -->|"예"| X1["오류 ToolMessage : blocked 같은 호출 반복 차단: 이름"]
     B -->|"아니오"| C{"이 tool 의 call_counts 가 3 이상인가"}
     C -->|"예"| X2["오류 ToolMessage : blocked tool 별 상한(3회) 차단: 이름"]
-    C -->|"아니오"| C2{"LLM 호출이 상한의 마지막 1회(3번째)를 쓰려 하는데<br/>그 tool 이 pending 필수 tool 이거나,<br/>관련 글 조회 몫이 예약돼 있고 요청 글이 미처리 관련 글이 아닌 get_post 인가"}
+    C -->|"아니오"| C2{"source == llm 인 호출(LLM 선택)이 상한의 마지막 1회(3번째)를 쓰려 하는데<br/>그 tool 이 pending 필수 tool 이거나,<br/>관련 글 조회 몫이 예약돼 있고 요청 글이 미처리 관련 글이 아닌 get_post 인가"}
     C2 -->|"예, pending 필수 tool"| X4["오류 ToolMessage : blocked 규칙 재시도 몫을 남기기 위해 호출 차단: 이름"]
     C2 -->|"예, get_post"| X5["오류 ToolMessage : blocked 관련 글 상세 조회 몫을 남기기 위해 호출 차단: get_post"]
     C2 -->|"아니오"| CNT["seen_calls 에 기록, call_counts + 1"]
@@ -180,7 +180,7 @@ flowchart TD
     OK --> PD["성공했거나 이번이 필수 tool 의 첫 규칙 시도면 이번 묶음의 pending 에서 제거 → ToolMessage 추가 → 다음 호출"]
 ```
 
-- tool 응답은 `ok is True` 와 `result`, 또는 `ok is False` 와 문자열 `error.message` 여야 한다. 아니면 `internal_error`, LLM · 색인 예외는 `upstream_error` 로 바꾼다.
+- tool 응답은 `ok is True` 와 `result`, 또는 `ok is False` 와 문자열 `error.message` 여야 한다. 아니면 `internal_error` 로 바꾼다. 예외는 `LLMError` · `IndexMissingError` · `IndexMismatchError` 만 `upstream_error`, 그 밖은 `internal_error` 다.
 - 실행된 호출 수만큼 `step_count` 가 오른다. 차단된 호출도 단계로 센다.
 - 반복 기록(`seen_calls`)과 tool 별 횟수(`call_counts`)는 대상 글 검사 **전에** 올린다. 그래서 `target_mismatch` 로 tool 을 실제로 부르지 않은 호출도 3회 상한을 쓰고, 같은 호출을 다시 내면 반복 차단에 걸린다.
 - 결과 글 번호 비교는 대상 글이 있는 댓글 요약에서, tool 이 성공했을 때만 한다.
@@ -217,7 +217,7 @@ flowchart TD
 
 - 중복 판단 : `detect_duplicate` 수준이 `high` 이고 후보가 있으면 `recommendation = "comment"` 와 1위 글 번호, 아니면 `new_post`. 성공한 `detect_duplicate` 결과가 없으면 `duplicate` · `recommendation` · `target_post_id` 가 모두 null 이고, 글쓰기 화면은 "제안 : 중복 점검을 하지 못해 제안할 수 없습니다" 를 보인다.
 - `related_posts` 는 점수 ≥ `min_score` 인 후보만 담고, `get_post` 로 조회한 글이면 `comment_count` 를 채운다.
-- LLM 답변 작성(`_write_with_llm`)이 실패하면 `fallback_title`(초안 제목, 없으면 초안 본문 첫 줄 40자, 본문도 없으면 요청 첫 줄 40자)과 규칙 문장을 쓰고 `답변 작성 LLM 실패: 이유` 를 남긴다.
+- LLM 답변 작성(`_write_with_llm`)이 실패하면 `fallback_title`(초안 제목, 없으면 초안 본문 첫 줄 40자, 본문도 없으면 요청 첫 줄 40자)과 규칙 문장을 돌려주고 `답변 작성 LLM 실패: 이유` 를 남긴다. `duplicate_check` 는 안내문만 쓰고(제목 없음), `writing_help` · `check_draft` 는 대체 제목도 쓴다.
 
 ### 통합 시나리오 "AI로 점검"
 
