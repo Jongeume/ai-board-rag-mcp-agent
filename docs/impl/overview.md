@@ -181,13 +181,13 @@ node --test tests/test_new_check.js
 - Gemini 의 응답 지연, 할당량 초과(429), 기타 호출 오류에 따라 결과가 달라진다. Agent 는 분류 · 답변 작성 LLM 이 실패하면 규칙과 대체 문장을 쓰고, tool 선택에서 남은 호출이 없으면 필수 tool 몫의 규칙 호출을 시도한다. 선택 오류와 호출 실패는 `failures` 에, `select_tool` 의 정상적인 규칙 보충은 실행 로그의 `supplemented_tools` 에 남는다 (`compose` 의 대체 `search_posts` 는 `steps` 와 `run_tools` · `check_result` 로그에 남는다). 이때 분류 · 제목 품질은 떨어질 수 있다. AI 요약(`/api/posts/<id>/summary`)과 `/api/rag/ask` 는 대체 경로 없이 `LLMError`(키 없음 · 빈 응답 포함)를 503 으로 돌려준다.
 - 과제 8절 tool 중 `create_post_draft` 와 9절 요청 유형 중 운영자 보조 · 주간 리포트는 구현하지 않았다 (tool 5개, 요청 유형 4개 + `check_draft`). 과제 최소 조건(tool 3개, 유형 4개)을 넘는 선택 항목이라 마감 안에 넣지 않았다.
 - 규칙 분류(`classify_rules`)는 키워드 기반이라 LLM 분류가 실패한 경우 오분류가 남을 수 있다.
-- 필수 tool 은 단계를 미리 예약하는 방식으로 챙긴다. 그래서 LLM 이 고른 호출 중 일부가 단계 예약 때문에 실행되지 않거나 실행 단계에서 차단될 수 있고, 필수 tool 을 규칙으로 다시 부르느라 6단계를 다 쓰면 결과가 완전해도 "최대 반복" 문구가 붙을 수 있다. 작은 `max_steps`(3 이하)에서는 LLM 이 고른 올바른 호출도 버려진다 (API 는 6 고정).
+- 필수 tool 은 단계를 미리 예약하는 방식으로 챙긴다. 그래서 LLM 이 고른 호출 중 일부가 단계 예약 때문에 실행되지 않거나 실행 단계에서 차단될 수 있고, 필수 tool 을 규칙으로 다시 부르느라 6단계를 다 쓰면 결과가 완전해도 "최대 반복" 문구가 붙을 수 있다. 예산은 남은 단계 · 보충할 필수 tool 수 · 관련 글 조회 몫으로 계산하므로, 예를 들어 초안 점검의 첫 선택은 3단계(필수 tool 2 + 조회 1)를 예약해 `max_steps` 가 3 이하면 올바른 LLM 호출도 잘린다 (API 는 6 고정).
 - `post_id` 필드와 요청 본문의 글 번호가 다르면 필드를 따른다 (`{"request":"#3 글 댓글 요약해줘","post_id":1}` 이면 대상 글 번호는 1 이고, 댓글 요약 호출이 성공하면 #1 을 요약한다). 화면이 명시적으로 준 값을 우선하는 의도된 정책이다.
 - 64비트 밖 정수 · 순환 참조 검사, JSON 검사, 체크포인트 검사 중 하나에서 탈락한 LLM 호출은 실행 전에 제거되어 `failures` 에만 남고 `steps` · `ToolMessage` 에는 없다. 호출을 메시지에서 뺐으므로 짝 맞는 `ToolMessage` 를 둘 수 없고 (Gemini 는 호출 · 응답 짝을 요구), 탈락한 인자를 상태(`steps`)에 넣으면 저장 · 비교 단계에서 다시 실패할 수 있기 때문이다.
 
 ### 2026-12-14 최종 수정에서 고친 것
 
-이전 검증(critic-1~4)과 문서 대조에서 남았던 지적을 아래 커밋으로 고쳤다. 계획 : `docs/superpowers/plans/2026-12-14-final-fix.md` (Task 1~7).
+초기 검증(critic-1~4), 후속 검증(critic-5~7), 문서 대조에서 나온 지적을 아래 커밋으로 고쳤다. 계획 : `docs/superpowers/plans/2026-12-14-final-fix.md` (Task 1~7).
 
 | 고친 지적 | 커밋 |
 |---|---|
@@ -204,12 +204,13 @@ node --test tests/test_new_check.js
 
 | 한계 | 위치 | 이유 |
 |---|---|---|
-| 옛 형식 위치 기반 서명 블록은 호출을 걸러낼 때 빼지만, 실제 Gemini 응답에 이 형식이 오는지는 확인하지 않았다 | `app/agent/graph.py` `_checkpoint_selection` | 가짜 모델로 확인했으며 실제 Gemini 응답으로는 재현하지 않았다 |
+| 옛 형식 위치 기반 서명 블록은 `content` 가 리스트이고 `tool_calls` 에서 빠진 호출이 있을 때 빼지만 (`invalid_tool_calls` 만 비운 경우는 남는다), 실제 Gemini 응답에 이 형식이 오는지는 확인하지 않았다 | `app/agent/graph.py` `_checkpoint_selection` | 가짜 모델로 확인했으며 실제 Gemini 응답으로는 재현하지 않았다 |
 | 저장할 수 없는 필드를 버린 메시지 · 서명이 빠진 기록을 실제 Gemini 가 받아 주는지 확인하지 않았다 | `app/agent/graph.py` `_checkpoint_selection` | 실제 Gemini 응답으로 재현한 기록이 없다 (가짜 모델로만 확인) |
 | 관련 글 상세 조회(과제 10절 4단계)는 보장이 아니다. 마지막 단계에서 `detect_duplicate` 가 다시 불려 중복 후보가 바뀌거나, 후보가 2개 이상일 때 둘째 후보의 조회가 `get_post` 상한의 마지막 몫을 쓰면 첫 관련 글의 `comment_count` 가 null 일 수 있다 (앞의 경우는 critic-8 무작위 퍼즈 3-3절, 뒤의 경우는 critic-8 4절 N1' 2번에서 재현) | `app/agent/graph.py` `_related_ids` · `execute_calls` | 중복 판단 · 관련 글 목록 · 제목 · 태그는 나온다. 첫 관련 글의 댓글 수가 빠지고, 상세 조회가 상한에 걸리면 차단 이유와 최대 반복 문구도 "실패한 단계" 에 표시될 수 있다. 마감 안에 다시 설계하지 않았다 (critic-8 N1') |
 | `detect_duplicate` 가 끝내 실패하면 관련 글 조회 몫 예약과 `get_post` 차단이 헛돈다. 선택 단계에서는 예약 때문에 LLM 호출이 잘릴 수 있고 (잘린 호출은 `steps` · `failures` 에 남지 않는다), 실행 단계에서 상세 조회 몫 때문에 `get_post` 를 차단하면 그 이유가 `failures` 에 남는다 | `app/agent/graph.py` `select_tool` · `execute_calls` | 조회할 관련 글이 없는 경로라 마감 안에 다시 설계하지 않았다 (critic-8 N2') |
 | 단계 예약 때문에 막은 호출(`… 몫을 남기기 위해 호출 차단`)과 최대 반복 문구는 결과가 완전해도 "실패한 단계" 로 보인다 | `app/agent/graph.py` `execute_calls` · `record_results` | 내부 가드레일 기록이라 실패와 구분하지 않았다 (critic-8 N3') |
 | LLM 이 고른 `rag_ask` 가 실패하면 조건에 따라 규칙으로 한 번 다시 시도하느라 한 단계를 먼저 쓴다 (규칙 시도가 실패하면 다시 시도하지 않는다). 작은 `max_steps` 에서는 단계가 남지 않아 `compose` 의 `search_posts` 후보 대체가 빠질 수 있다. 대체 검색은 `rag_ask` · `search_posts` 가 모두 성공하지 않았고 단계와 검색 핵심어가 남아 있을 때만 시도한다 | `app/agent/graph.py` `compose` | API 는 `max_steps` 6 고정이다 |
+| `steps` 의 `source` 는 선택 메시지의 `additional_kwargs.source` 를 그대로 읽는다. LLM 응답 메타데이터에 `source` 키가 있으면 그 값이 `steps.source` 에 기록되고, `rules` 이면 규칙 호출처럼 다뤄질 수 있다 (가짜 모델로만 재현) | `app/agent/graph.py` `run_tools` · `record_results` | 실제 Gemini 응답에 이 키가 오는 근거가 없고, 마감 직전 문서 대조(Codex 12회차)에서 발견해 코드는 고치지 않았다 |
 | 분류 LLM 이 0 이나 음수 글 번호를 돌려주는 경우는 검사하지 않는다 (큰 쪽만 검사, `RouteDecision` 의 `ge=1` 이 막는다) | `app/agent/intent.py` `route` | 구조화 출력 검증에서 먼저 걸린다 |
 
 검증하지 못한 범위 : 실제 Gemini 의 병렬 tool 호출 개수 · 메시지 id · 큰 정수 응답 여부, classify · compose 의 구조화 출력 경로의 메시지 메타데이터.

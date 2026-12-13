@@ -133,7 +133,7 @@ flowchart TD
     D --> E["호출 거르기<br/>규칙 재시도도 실패한 필수 tool → skipped_tools (로그)<br/>64비트 밖 정수 · 순환 참조 · JSON · 체크포인트 저장 불가 인자 → failures"]
     E --> BUD
     F1 --> BUD["_budget_calls : LLM 호출에 쓸 단계 = max(0, 남은 단계 − len(pending) − detail_reserve)<br/>detail_reserve = detail_ids 가 None 이거나 비어 있지 않으면 1, 아니면 0<br/>고르는 우선순위 : 아직 시도 안 한 pending 필수 tool 의 첫 호출 → 그 밖의 필수 tool 호출 → 나머지<br/>고른 호출은 원래 순서로 실행"]
-    BUD --> CK["_checkpoint_selection : 남긴 호출만 담아 저장 가능한지 보고, 안 되면 필드별로 붙여 보기<br/>(호출을 걸렀으면 위치 기반 서명 블록도 뺀다)"]
+    BUD --> CK["_checkpoint_selection : 남긴 호출만 담아 저장 가능한지 보고, 안 되면 필드별로 붙여 보기<br/>(content 가 리스트이고 tool_calls 에서 빠진 호출이 있으면 위치 기반 서명 블록도 뺀다)"]
     CK -->|"통째로 저장 불가"| CK3["저장 가능한 필드만 남김<br/>failures : tool 선택 LLM 실패: 저장할 수 없는 값이 있어 버린 필드: …"]
     CK -->|"예외"| CK2["호출만 담은 최소 메시지 + failures"]
     CK3 --> G
@@ -189,7 +189,7 @@ flowchart TD
 
 ### check_result (`record_results`)
 
-- 호출마다 `steps` 에 `n` · `tool` · `args` · `ok` · `summary`("성공" 또는 오류 문구) · `source`(llm · rules) 를 남긴다.
+- 호출마다 `steps` 에 `n` · `tool` · `args` · `ok` · `summary`("성공" 또는 오류 문구) · `source` 를 남긴다. `source` 는 선택 메시지의 `additional_kwargs.source` 값이다 (키가 없으면 `llm`, 규칙 호출 메시지에는 실행기가 `rules` 를 넣는다).
 - 실패한 호출은 `failures` 에 `tool: 이유`, 성공한 tool 은 `tools_used` 에 한 번씩 넣는다.
 - `step_count >= max_steps` 면 compose 로 간다. 이때 기존 실패 · 이번 호출의 실패 · 성공하지 못한 필수 tool 중 하나라도 있으면 `최대 반복(N회)에 도달해 멈췄습니다` 를 남긴다 (API 는 N = 6) (모든 필수 tool 이 성공하고 실패가 없으면 남기지 않는다).
 
@@ -206,7 +206,7 @@ flowchart TD
     B -->|"아니오"| D
     C2 --> D{"intent"}
     D -->|"rag_qa"| Q["rag_ask 결과(answer · sources · insufficient)<br/>없으면 result.candidates + 답변 '근거 기반 답변을 만들지 못했습니다.' (후보가 있으면 목록 추가)"]
-    D -->|"thread_summary, 글 번호 있음"| S["post · summary (각각 성공 결과 또는 null)"]
+    D -->|"thread_summary, 글 번호 있음"| S["post · summary (각각 성공 결과 또는 null)<br/>summary 가 없으면 답변 '요약을 만들지 못했습니다.'"]
     D -->|"thread_summary, 글 번호 없음"| S2["result.candidates (search_posts 후보)<br/>답변 '게시글 번호가 필요합니다. 번호를 알려 주세요.' (후보가 있으면 목록 추가)<br/>failures 에 '게시글 번호가 필요합니다'"]
     D -->|"duplicate_check"| U["duplicate · related_posts · recommendation · target_post_id<br/>안내문은 LLM (ComposeOut)"]
     D -->|"writing_help"| W["improved_title · suggested_tags<br/>제목과 안내문은 LLM"]
@@ -246,7 +246,11 @@ sequenceDiagram
         alt 최종 선택에 호출이 있음
             loop run_tools : 호출마다 반복 · 상한 · 예약 · 대상 글 가드레일
                 opt 가드레일 통과
-                    G->>M: 등록된 tool 실행 (MCP tool 5개 또는 로컬 rag_ask, 미등록 이름은 unknown_tool 오류로 기록)
+                    alt 등록된 tool
+                        G->>M: 실행 (MCP tool 5개 또는 로컬 rag_ask)
+                    else 미등록 이름
+                        G->>G: unknown_tool 오류 ToolMessage (tool 호출 없음)
+                    end
                 end
             end
             G->>G: check_result : 기록, max_steps 에 닿으면 루프 끝
