@@ -218,6 +218,56 @@ def test_agent_run_check_example(client, board, monkeypatch):
     assert (top["post_id"], top["title"], top["comment_count"]) == (1, SAMPLE_POSTS[0]["title"], 1)
 
 
+def test_agent_run_check_reserves_related_detail_after_unrelated_lookups(client, board, monkeypatch):
+    calls = [
+        (f"get-{post_id}", "get_post", {"post_id": post_id}) for post_id in (2, 3, 4)
+    ] + [
+        (f"search-{i}", "search_posts", {"keyword": f"프로세스 {i}"}) for i in range(4)
+    ]
+    use_model(monkeypatch, FakeToolModel(messages=iter([
+        tool_calls(*calls), tool_calls(*calls), {"improved_title": "새 제목", "message": "점검했습니다."},
+    ])))
+
+    response = post(client, request="이 초안을 점검해줘", mode="check", draft={"body": SAMPLE_POSTS[0]["body"]})
+
+    assert response.status_code == 200
+    data = response.get_json()
+    assert len(data["steps"]) <= 6
+    assert [step["args"]["post_id"] for step in data["steps"][:3]] == [2, 3, 4]
+    assert any(
+        step["tool"] == "get_post" and step["args"] == {"post_id": 1} and step["ok"]
+        for step in data["steps"]
+    ), data["steps"]
+    top = data["result"]["related_posts"][0]
+    assert (top["post_id"], top["comment_count"]) == (1, 1)
+
+
+def test_agent_run_keeps_both_selections_with_reused_message_id(client, board, monkeypatch, app):
+    first = tool_calls(("get", "get_post", {"post_id": 1})).model_copy(update={"id": "reused"})
+    second = tool_calls(("summary", "summarize_thread", {"post_id": 1})).model_copy(update={"id": "reused"})
+    use_model(monkeypatch, FakeToolModel(messages=iter([
+        {"intent": "thread_summary"}, first, second, "끝",
+    ])))
+    app.config["PROPAGATE_EXCEPTIONS"] = False
+    saved_messages = []
+    run_graph = graph.run_graph
+
+    async def capture_messages(*args, **kwargs):
+        state = await run_graph(*args, **kwargs)
+        saved_messages.extend(state["messages"])
+        return state
+
+    monkeypatch.setattr(graph, "run_graph", capture_messages)
+    response = post(client, request="#1 댓글을 요약해줘", post_id=1)
+
+    assert response.status_code == 200
+    assert response.get_json()["result"] == {"post": SAMPLE_POSTS[0], "summary": "가짜 답변"}
+    selections = [message for message in saved_messages if isinstance(message, AIMessage) and message.tool_calls]
+    assert [message.tool_calls for message in selections] == [first.tool_calls, second.tool_calls]
+    assert selections[0].id == first.id
+    assert selections[1].id and selections[1].id != selections[0].id
+
+
 @pytest.mark.parametrize(("intent", "required"), [
     ("check_draft", {"detect_duplicate", "suggest_tags"}),
     ("duplicate_check", {"detect_duplicate"}),

@@ -66,13 +66,25 @@ def _rule_attempts(state):
 
 
 def _related_ids(state, min_score):
+    if state["intent"] != "check_draft":
+        return []
     for message in reversed(state["messages"]):
         if isinstance(message, ToolMessage) and message.name == "detect_duplicate":
             payload = json.loads(message.content)
             if payload["ok"]:
                 candidates = payload["result"]["candidates"]
                 return [hit["post_id"] for hit in candidates if hit["score"] >= min_score][:2]
-    return []
+    return None  # Duplicate detection has not produced a result yet.
+
+
+def _pending_related_ids(state, candidate_ids):
+    if not candidate_ids:
+        return candidate_ids
+    handled_ids = {
+        step["args"]["post_id"] for step in state["steps"]
+        if step["tool"] == "get_post" and (step["ok"] or step["source"] == "rules")
+    }
+    return [post_id for post_id in candidate_ids if post_id not in handled_ids]
 
 
 def _budget_calls(calls, required, pending, attempted, remaining, detail_reserve):
@@ -87,7 +99,7 @@ def _budget_calls(calls, required, pending, attempted, remaining, detail_reserve
     return [calls[i] for i in sorted(prioritized[:limit])]
 
 
-def _rule_calls(state, ctx, pending):
+def _rule_calls(state, pending, detail_ids):
     draft = state.get("draft") or {}
     body = draft.get("body") or ""
     draft_args = {"body": body if body.strip() else state["request"]}
@@ -98,11 +110,6 @@ def _rule_calls(state, ctx, pending):
         # Candidate IDs become available after this part of the rule pass.
         return [("detect_duplicate", draft_args)], []
 
-    candidate_ids = _related_ids(state, ctx.min_score) if state["intent"] == "check_draft" else []
-    handled_ids = {
-        step["args"]["post_id"] for step in state["steps"]
-        if step["tool"] == "get_post" and (step["ok"] or step["source"] == "rules")
-    }
     calls = []
     failures = []
     for name in pending:
@@ -119,7 +126,7 @@ def _rule_calls(state, ctx, pending):
         else:
             args = draft_args
         calls.append((name, args))
-    calls.extend(("get_post", {"post_id": post_id}) for post_id in candidate_ids if post_id not in handled_ids)
+    calls.extend(("get_post", {"post_id": post_id}) for post_id in detail_ids)
     return calls, failures
 
 
@@ -238,6 +245,8 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=6, *, checkpointer=Non
         pending = [name for name in required if name not in state["tools_used"] and name not in rule_attempts]
         failed_rules = rule_attempts.intersection(required).difference(state["tools_used"])
         attempted = {step["tool"] for step in steps}
+        related_ids = _related_ids(state, ctx.min_score)
+        detail_ids = _pending_related_ids(state, related_ids)
         continuing = bool(
             state["intent"] == "check_draft" and steps
             and steps[-1]["tool"] == "detect_duplicate" and steps[-1]["source"] == "rules"
@@ -251,10 +260,8 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=6, *, checkpointer=Non
                 if model is None:
                     raise llm.LLMError(state.get("model_error", NO_CHAT_MODEL))
                 draft_instructions = ""
-                if state["intent"] == "check_draft":
-                    related_ids = _related_ids(state, ctx.min_score)
-                    if related_ids:
-                        draft_instructions = f"get_post로 조회가 필요한 관련 글 번호: {related_ids}\n"
+                if related_ids:
+                    draft_instructions = f"get_post로 조회가 필요한 관련 글 번호: {related_ids}\n"
                 prompt = SystemMessage(content=(
                     "게시판 도우미입니다. 결과를 확인하며 필요한 tool을 고르고, 완료하면 tool 호출 없이 끝내세요.\n"
                     "본문 인자는 초안 본문을 사용하고, 초안 본문이 없으면 요청을 사용하세요.\n"
@@ -295,7 +302,7 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=6, *, checkpointer=Non
                 failures.append(f"tool 선택 LLM 실패: {str(exc) or type(exc).__name__}")
 
         remaining = max_steps - state["step_count"]
-        detail_reserve = int(state["intent"] == "check_draft" and "get_post" not in state["tools_used"])
+        detail_reserve = int(detail_ids is None or bool(detail_ids))
         selected = _budget_calls(kept, required, pending, attempted, remaining, detail_reserve)
         calls = [{**call, "id": call["id"] or uuid4().hex} for call in selected]
         try:
@@ -307,7 +314,7 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=6, *, checkpointer=Non
         source = "llm"
         supplemented_tools = []
         if not calls and (pending or state["intent"] == "check_draft"):
-            rule_calls, rule_failures = _rule_calls(state, ctx, pending)
+            rule_calls, rule_failures = _rule_calls(state, pending, detail_ids or [])
             failures.extend(rule_failures)
             rule_calls = rule_calls[:remaining]
             if rule_calls:
@@ -316,6 +323,9 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=6, *, checkpointer=Non
                 selection = AIMessage(content="", additional_kwargs={"source": source}, tool_calls=[
                     {"name": name, "args": args, "id": f"rules-{uuid4().hex}"} for name, args in rule_calls
                 ])
+
+        if selection.id is not None and any(message.id == selection.id for message in state["messages"]):
+            selection = selection.model_copy(update={"id": uuid4().hex})
 
         failures = [failure for i, failure in enumerate(failures)
                     if failure not in state["failures"] and failure not in failures[:i]]
@@ -329,21 +339,26 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=6, *, checkpointer=Non
         messages = []
         pending = set(_required(state)).difference(state["tools_used"], _rule_attempts(state))
         target = state.get("post_id") if state["intent"] == "thread_summary" else None
+        detail_ids = _pending_related_ids(state, _related_ids(state, ctx.min_score)) if source == "llm" else []
+        reserve_detail = detail_ids is None or bool(detail_ids)
         for call in calls:
             name, args = call["name"], call["args"]
             signature = (name, json.dumps(args, sort_keys=True, ensure_ascii=False))
             rule_attempt = source == "rules" and name in pending
+            requested = args.get("post_id")
             if signature in seen and not rule_attempt:
                 response = _error("blocked", f"같은 호출 반복 차단: {name}")
             elif counts.get(name, 0) >= TOOL_LIMIT:
                 response = _error("blocked", f"tool 별 상한({TOOL_LIMIT}회) 차단: {name}")
             elif source == "llm" and name in pending and counts.get(name, 0) == TOOL_LIMIT - 1:
                 response = _error("blocked", f"규칙 재시도 몫을 남기기 위해 호출 차단: {name}")
+            elif (name == "get_post" and reserve_detail and requested not in (detail_ids or [])
+                  and counts.get(name, 0) == TOOL_LIMIT - 1):
+                response = _error("blocked", "관련 글 상세 조회 몫을 남기기 위해 호출 차단: get_post")
             else:
                 seen.add(signature)
                 counts[name] = counts.get(name, 0) + 1
                 checks_target = target is not None and name in ("get_post", "summarize_thread")
-                requested = args.get("post_id")
                 if checks_target and (type(requested) is not int or requested != target):
                     response = _wrong_target(target, requested)
                 else:
