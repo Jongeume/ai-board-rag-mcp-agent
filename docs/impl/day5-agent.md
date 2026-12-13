@@ -1,0 +1,278 @@
+# Day 5 · Agent 와 통합 시나리오
+
+[전체 구현 문서](overview.md) · 이전 : [Day 4](day4-mcp-tools.md)
+
+## 목표
+
+과제 11절 Day 5 : Agent 와 통합 시나리오.
+완료 기준은 "브라우저에서 Agent 가 tool 을 써서 최종 제안을 만든다" 이다. 과제 9절(Agent 필수 항목 · 요청 유형 4가지 이상)과 10절("AI로 점검" 통합 시나리오)이 여기에 들어간다.
+
+## 구현한 것
+
+- `POST /api/agent/run` (`app/ai_api.py` 의 `agent_run`) : 입력 검사 뒤 `run_request` 호출
+- LangGraph `StateGraph` Agent (`app/agent/graph.py` 의 `build_graph` · `run_graph`). 노드 5개 : `classify` → `select_tool` → `run_tools` → `check_result` → `compose`
+- 요청 분류 (`app/agent/intent.py` 의 `route`) : LLM 구조화 출력(`RouteDecision`)이 먼저, 실패하면 키워드 규칙(`classify_rules`)
+- 요청 유형 5개와 `REQUIRED` 의 필수 tool. 필수 tool 은 LLM 프롬프트에 알려 주고, LLM 이 호출을 내지 않았을 때 규칙 보충(`_rule_calls`)에 쓰는 목록이다. 실행기가 유형별로 허용 tool 을 제한하거나 필수 tool 완료를 확인하지는 않는다 (LLM 이 다른 tool 만 고르면 필수 tool 없이 끝날 수 있다)
+
+| 유형 | 뜻 | 필수 tool |
+|---|---|---|
+| `rag_qa` | 게시판 질문 답변 | `rag_ask` |
+| `duplicate_check` | 중복 글 확인 | `detect_duplicate` |
+| `writing_help` | 글쓰기 보조 (제목 · 태그) | `suggest_tags` |
+| `thread_summary` | 댓글 요약 | `get_post` · `summarize_thread` (글 번호가 없으면 `search_posts`) |
+| `check_draft` | 글쓰기 화면 "AI로 점검" (`mode: "check"`) | `detect_duplicate` · `suggest_tags`. 관련 글(점수 ≥ `min_score`, 앞 2개)이 있으면 `get_post` 를 보충한다 |
+
+- tool : Day 4 의 MCP tool 5개를 `langchain-mcp-adapters` 의 `load_mcp_tools` 로 붙이고, Agent 전용 로컬 tool `rag_ask` (Day 3 의 `answer_question` 호출)를 더한다.
+- 가드레일
+	- 최대 단계 `max_steps = 6` (실행기에 넘어간 호출 수 기준, 반복 · 상한으로 차단된 호출도 포함)
+	- 같은 tool + 같은 인자 반복 차단 (`seen_calls`)
+	- tool 별 실행 상한 `TOOL_LIMIT = 3` (`call_counts`)
+	- 댓글 요약은 대상 글 번호와 tool 인자 · 결과의 글 번호가 같은지 확인 (`target_mismatch`)
+	- LLM 이 고른 tool 인자에 64비트 밖 정수가 있으면 실행 전에 빼고 실패로 기록 (`_out_of_int64`)
+	- LangGraph 반복 상한 `recursion_limit = 4 * max_steps + 10`, 넘으면 그때까지의 상태로 마무리
+- 최종 답변 (`app/agent/compose.py` 의 `compose_answer`) : 유형별 `result` 를 코드로 만들고, 모든 답변 끝에 `사용한 tool:` 줄과 (있으면) `실패한 단계:` 줄을 붙인다.
+- 실행 로그 : `AGENT_LOG_PATH` (기본 `data/logs/agent_runs.jsonl`) 에 노드가 실행될 때마다 한 줄(`classify` · `select_tool` · `run_tools` · `check_result` · `compose`, compose 의 검색 보충도 `run_tools` · `check_result` 줄을 남김), 마지막에 `kind: "final"` 한 줄. tool 호출 로그(`TOOL_LOG_PATH`)는 MCP 레지스트리까지 간 호출만 남는다 (`rag_ask` 와 Agent 에서 미리 차단된 호출은 남지 않음)
+- 화면
+	- 글쓰기 화면 **AI로 점검** · **제목 적용** · **태그 적용** (`static/new.html` · `static/js/new.js`)
+	- AI 도우미 화면 **Agent 에게 맡기기** : 대상 글 번호 · 초안 칸, 요청 유형 · 사용 tool · 실패 · 단계 표시 (`static/assistant.html` · `static/js/assistant.js`)
+
+## 관련 파일
+
+| 파일 | 역할 |
+|---|---|
+| `app/ai_api.py` | `agent_run` · `_read_draft` (초안 제목 200자 · 본문 5,000자 · 태그 20개 · 태그당 50자) |
+| `app/agent/run.py` | `run_request` : 채팅 모델 만들기 → `asyncio.run(run_graph(...))` → API 결과 dict |
+| `app/agent/chat_model.py` | `make_chat_model` : `ChatGoogleGenerativeAI` (같은 `GEMINI_MODEL`, 재시도 0, 30초) |
+| `app/agent/state.py` | `AgentState` (TypedDict), `Intent` · `RouteIntent` · `Draft` |
+| `app/agent/intent.py` | `RouteDecision` · `extract_post_id` · `classify_rules` · `extract_keyword` · `route` |
+| `app/agent/graph.py` | `REQUIRED` · `TOOL_LIMIT` · `_rule_calls` · `_out_of_int64` · `_tool_response` · `build_graph` · `run_graph` · `_log` · `_log_final` |
+| `app/agent/compose.py` | `ComposeOut` · `needs_search_fallback` · `fallback_title` · `compose_answer` · `append_footer` |
+| `app/mcp/client.py` | `open_session` (Agent 는 `caller="agent"`) |
+| `scripts/agent_graph.py` | 그래프 구조를 mermaid 로 출력 |
+| `static/js/new.js` | `readDraft` · `showCheck` · AI로 점검 · 제목/태그 적용 |
+| `static/js/assistant.js` | `agentBody` · `showPostLinks` · Agent 에게 맡기기 |
+
+## 로직 흐름
+
+### API 입구 (`agent_run`)
+
+```mermaid
+flowchart TD
+    A["POST /api/agent/run"] --> A0{"JSON 객체인가"}
+    A0 -->|"아니오"| X0["400 JSON 본문이 필요합니다"]
+    A0 -->|"예"| B{"request 가 공백 아닌 문자열이고 원본 길이 1000자 이하인가"}
+    B -->|"아니오"| X1["400"]
+    B -->|"예"| C{"draft 형식 · 길이가 맞나 (_read_draft)"}
+    C -->|"아니오"| X2["400"]
+    C -->|"예"| D{"mode 가 없음 또는 check 인가"}
+    D -->|"아니오"| X3["400 mode는 check만 쓸 수 있습니다"]
+    D -->|"check"| E{"draft.body 가 공백 아닌 문자열인가"}
+    E -->|"없음"| X4["400 점검할 초안 본문이 필요합니다"]
+    D -->|"없음"| F["post_id 필드가 없거나 null 이면 요청에서 #N · N번 글 추출"]
+    E -->|"있음"| G
+    F --> G{"post_id 가 없거나 1 ~ 2^63-1 정수인가"}
+    G -->|"아니오"| X5["400 post_id는 1부터 ... 정수여야 합니다"]
+    G -->|"예"| H["run_request(request, draft, mode, post_id, context_from_app)"]
+```
+
+- `post_id` 필드에 값(null 이 아님)을 보내면 요청 본문의 글 번호는 보지 않는다. `mode: "check"` 일 때도 본문에서 추출하지 않는다.
+- `extract_post_id` 는 `#0` 을 건너뛰고 다음 번호를 본다.
+
+### 그래프 전체
+
+```mermaid
+flowchart TD
+    S(["START"]) --> C["classify<br/>route : LLM 분류, 실패하면 규칙"]
+    C --> T["select_tool<br/>LLM tool calling, 없으면 규칙 보충"]
+    T -->|"tool 호출 있음"| R["run_tools<br/>반복 · 상한 · 대상 글 검사 후 MCP 호출"]
+    T -->|"tool 호출 없음"| P["compose<br/>유형별 result · answer · 꼬리말"]
+    R --> K["check_result<br/>steps · failures · tools_used 기록"]
+    K -->|"계속"| T
+    K -->|"max_steps 도달"| P
+    P --> E(["END"])
+```
+
+`run_graph` 는 매 실행마다 메모리 MCP 세션을 열고(`open_session(ctx, caller="agent")`), MCP tool 과 `rag_ask` 를 묶어 그래프를 만든다. 체크포인터는 `InMemorySaver` 다.
+
+### classify (`route`)
+
+```mermaid
+flowchart TD
+    A["route(state, model)"] --> B{"mode == check 이고 초안 본문이 있나"}
+    B -->|"예"| M["check_draft, route_source = mode"]
+    B -->|"아니오"| C{"채팅 모델이 있나"}
+    C -->|"예"| D["with_structured_output(RouteDecision)<br/>유형 4개 중 하나 + 글 번호"]
+    D -->|"성공"| L["route_source = llm"]
+    D -->|"예외 · (API 가 정한 post_id 가 없을 때) 범위 밖 글 번호"| R
+    C -->|"아니오"| R["classify_rules, route_source = rules<br/>failures 에 '요청 분류 LLM 실패, 규칙으로 분류: 이유'"]
+```
+
+규칙 분류 순서 (`classify_rules`) :
+
+1. `댓글` · `요약` · `흐름` → `thread_summary` (글 번호가 없으면 요청에서 추출)
+2. `중복` · `올려도` · `새 글로` → `duplicate_check`
+3. `찾아` · `알려` · `설명` · `있나` · `어떤 글` → `rag_qa`
+4. `제목`/`태그` 와 `추천`/`다듬`/`지어`/`고쳐` 가 함께 있으면 → `writing_help`
+5. 그 밖 → `rag_qa`
+
+### select_tool
+
+```mermaid
+flowchart TD
+    A["select_tool"] --> B{"check_draft 이고 직전 단계가 규칙의 detect_duplicate 인가 (continuing)"}
+    B -->|"예"| RULE
+    B -->|"아니오"| C["LLM.bind_tools(tools)<br/>프롬프트 : 유형 · 필수 tool · 대상 글 · 관련 글 번호 · 초안"]
+    C -->|"예외"| F1["failures : tool 선택 LLM 실패"]
+    C --> D["invalid_tool_calls → failures"]
+    D --> E["인자에 64비트 밖 정수가 있는 호출은 빼고 failures"]
+    E --> E2{"남은 메시지 model_dump 의 dict 값 · list · tuple 에 64비트 밖 정수가 있나"}
+    E2 -->|"예"| E3["메타데이터를 버리고 새 AIMessage"]
+    E2 -->|"아니오"| G
+    E3 --> G
+    F1 --> G{"tool 호출이 없고, 아직 보충하지 않았나"}
+    G -->|"예"| RULE["_rule_calls : 규칙으로 호출 만들기, supplemented = True, source = rules"]
+    G -->|"아니오"| H
+    RULE --> H["남은 단계 수만큼만 남기기, 이미 있는 실패 문구는 빼기"]
+```
+
+- 규칙 보충은 LLM 이 고른 호출이 없을 때, 한 실행에 한 번만 한다 (`supplemented`). 예외는 `continuing` 이다 : 직전 `steps` 항목이 `source="rules"` 인 `detect_duplicate` 이면 LLM 을 건너뛰고 바로 규칙 호출을 만든다. LLM 이 `detect_duplicate` 를 골랐다면 다음 단계도 LLM 이 먼저 고른다.
+- `_rule_calls` 가 만드는 호출
+	- `check_draft` 첫 단계 : `detect_duplicate` 하나만. 관련 글 번호는 그 결과가 있어야 알 수 있기 때문이다.
+	- `continuing` 단계 또는 그 밖의 보충 : 관련 글(점수 ≥ `min_score`, 앞 2개) 중 아직 조회하지 않은 글의 `get_post`, 그리고 아직 성공하지 않은 필수 tool
+	- 인자 : `search_posts` 는 `extract_keyword` 의 가장 긴 핵심어, `rag_ask` 는 요청 전체, `get_post` · `summarize_thread` 는 대상 글 번호, 초안 tool 은 초안 본문(없으면 요청)과 제목
+
+### run_tools (`execute_calls`)
+
+```mermaid
+flowchart TD
+    A["호출 하나"] --> B{"같은 tool + 같은 인자를 이미 시도했나"}
+    B -->|"예"| X1["오류 ToolMessage : blocked 같은 호출 반복 차단"]
+    B -->|"아니오"| C{"이 tool 의 call_counts 가 3 이상인가"}
+    C -->|"예"| X2["오류 ToolMessage : blocked tool 별 상한(3회) 차단"]
+    C -->|"아니오"| CNT["seen_calls 에 기록, call_counts + 1"]
+    CNT --> D{"thread_summary 이고 대상 글 번호가 있고 get_post · summarize_thread 인가"}
+    D -->|"예, 인자 글 번호 ≠ 대상"| X3["오류 ToolMessage : target_mismatch"]
+    D -->|"아니면 · 일치"| E["_tool_response : MCP tool 또는 rag_ask 호출"]
+    E --> F{"대상 검사 대상이고 성공했으면 : 결과 글 번호 = 대상인가"}
+    F -->|"아니오"| X3
+    F -->|"예"| OK["ToolMessage (ok 또는 tool 의 오류 응답)"]
+```
+
+- tool 응답 형식이 `{"ok": ...}` 가 아니면 `internal_error`, LLM · 색인 예외는 `upstream_error` 로 바꾼다.
+- 실행된 호출 수만큼 `step_count` 가 오른다. 차단된 호출도 단계로 센다.
+- 반복 기록(`seen_calls`)과 tool 별 횟수(`call_counts`)는 대상 글 검사 **전에** 올린다. 그래서 `target_mismatch` 로 tool 을 실제로 부르지 않은 호출도 3회 상한을 쓰고, 같은 호출을 다시 내면 반복 차단에 걸린다.
+- 결과 글 번호 비교는 대상 글이 있는 댓글 요약에서, tool 이 성공했을 때만 한다.
+
+### check_result (`record_results`)
+
+- 호출마다 `steps` 에 `n` · `tool` · `args` · `ok` · `summary`("성공" 또는 오류 문구) · `source`(llm · rules) 를 남긴다.
+- 실패한 호출은 `failures` 에 `tool: 이유`, 성공한 tool 은 `tools_used` 에 한 번씩 넣는다.
+- `step_count >= max_steps` 면 `최대 반복(6회)에 도달해 멈췄습니다` 를 남기고 compose 로 간다.
+
+### compose (`compose_answer`)
+
+```mermaid
+flowchart TD
+    A["compose"] --> B{"rag_qa 인데 rag_ask · search_posts 둘 다 성공 못 했고 단계가 남았나"}
+    B -->|"예"| C0{"extract_keyword 핵심어가 있나"}
+    C0 -->|"없음"| C1["failures : 검색에 사용할 핵심어가 없습니다"]
+    C0 -->|"있음"| C["규칙으로 search_posts 한 번 더 (후보라도 싣기)"]
+    C1 --> D
+    B -->|"아니오"| D
+    C --> D{"intent"}
+    D -->|"rag_qa"| Q["rag_ask 결과(answer · sources · insufficient), 없으면 후보 글 목록"]
+    D -->|"thread_summary"| S["post + summary, 글 번호가 없으면 '게시글 번호가 필요합니다' + 후보"]
+    D -->|"duplicate_check"| U["duplicate · related_posts · recommendation · target_post_id<br/>안내문은 LLM (ComposeOut)"]
+    D -->|"writing_help"| W["improved_title · suggested_tags<br/>제목과 안내문은 LLM"]
+    D -->|"check_draft"| CD["중복 결과 + improved_title + suggested_tags<br/>제목과 안내문은 LLM"]
+    Q & S & U & W & CD --> F["append_footer : 사용한 tool · 실패한 단계"]
+    F --> G["_log compose · _log_final"]
+```
+
+- 중복 판단 : `detect_duplicate` 수준이 `high` 면 `recommendation = "comment"` 와 1위 글 번호, 아니면 `new_post`.
+- `related_posts` 는 점수 ≥ `min_score` 인 후보만 담고, `get_post` 로 조회한 글이면 `comment_count` 를 채운다.
+- LLM 답변 작성(`_write_with_llm`)이 실패하면 `fallback_title`(초안 제목, 없으면 초안 본문 첫 줄 40자, 본문도 없으면 요청 첫 줄 40자)과 규칙 문장을 쓰고 `답변 작성 LLM 실패: 이유` 를 남긴다.
+
+### 통합 시나리오 "AI로 점검"
+
+```mermaid
+sequenceDiagram
+    participant U as 글쓰기 화면 (new.js)
+    participant A as /api/agent/run
+    participant G as Agent 그래프
+    participant M as MCP tool
+    participant L as Gemini
+    U->>A: {request: "이 초안을 점검해줘", mode: "check", draft}
+    A->>G: run_request
+    G->>G: classify → check_draft (mode)
+    loop check_result 가 계속을 고르는 동안 (최대 6단계)
+        alt 직전 단계가 규칙의 detect_duplicate (continuing)
+            G->>G: 규칙 : 관련 글 get_post + 남은 필수 tool
+        else 그 밖
+            G->>L: select_tool (tool calling)
+            L-->>G: 고른 호출 (없거나 실패하면 한 번만 규칙 보충)
+        end
+        G->>M: 고른 호출 실행 (detect_duplicate · get_post · suggest_tags 중)
+    end
+    Note over G,M: 규칙만으로 가면 detect_duplicate → 관련 글 get_post → suggest_tags 순서다.<br/>LLM 이 고르면 실행되는 호출과 순서가 달라진다 (시연 로그 : detect_duplicate · suggest_tags · get_post)
+    G->>L: ComposeOut (개선 제목 · 안내문)
+    G-->>A: result · answer · tools_used · failures · steps
+    A-->>U: JSON
+    U->>U: 중복 가능성 · 관련 글 · 제안 · 개선 제목 · 추천 태그 · 사용 tool 표시
+    U->>U: 제목 적용 · 태그 적용 → 저장 (POST /api/posts)
+```
+
+과제 10절 출력 항목과 화면 요소 :
+
+| 과제 항목 | `result` 키 | 화면 요소 (`new.html`) |
+|---|---|---|
+| 중복 가능성 판단 | `duplicate.level` · `duplicate.top_score` | `ai-check-duplicate` |
+| 관련 게시글 목록 | `related_posts` | `ai-check-related` (링크 · 점수 · 댓글 수) |
+| 새 글 또는 기존 글 댓글 제안 | `recommendation` · `target_post_id` | `ai-check-recommendation` |
+| 개선된 제목 | `improved_title` | `ai-check-title` + 제목 적용 |
+| 추천 태그 | `suggested_tags` | `ai-check-tags` + 태그 적용 |
+| 사용한 tool 목록 | 응답의 `tools_used` | `ai-check-tools` |
+
+다시 점검을 누르면 이전 제안과 적용 버튼을 먼저 비우고 잠근다. `tests/test_new_check.js` 가 제안 적용, 재점검 중 · 실패 시 버튼 잠금, 추천 태그가 없을 때 버튼 상태를 확인한다.
+
+## 실행 · 확인 방법
+
+`.env` 에 `GEMINI_API_KEY`, `scripts/seed.py` · `scripts/build_index.py` 를 먼저 실행한다.
+
+```powershell
+.venv/Scripts/python run.py
+```
+
+그래프 구조만 볼 때는 다른 터미널에서 실행한다 (`run.py` 는 서버가 끝날 때까지 돌아가는 포그라운드 프로세스다).
+
+```powershell
+.venv/Scripts/python scripts/agent_graph.py
+```
+
+- `/new` 에 과제 10절 예시 본문을 넣고 **AI로 점검** → 결과 패널 → **제목 적용** · **태그 적용** → **저장**.
+- `/assistant` 에서 질문을 넣고 **Agent 에게 맡기기**. 예 : "#1 댓글 흐름 정리해줘" (댓글 요약), "제목과 태그를 추천해줘" + 초안 칸 (글쓰기 보조).
+- 실행 로그 : `data/logs/agent_runs.jsonl` 에서 같은 `run_id` 줄들을 보고, 마지막 `kind: "final"` 의 `intent` · `route_source` · `tools_used` · `failures` · `step_count` 를 확인한다.
+- 실제 브라우저 시연 기록은 [docs/flow/day3-5.md](../flow/day3-5.md) 와 README 의 "통합 시나리오" 에 있다.
+- 관련 테스트 (가짜 채팅 모델 `tests/fakes.py` 로 돈다)
+
+```powershell
+.venv/Scripts/python -m pytest -q tests/test_agent_intent.py tests/test_agent_graph.py tests/test_agent_compose.py tests/test_agent_api.py
+node --test tests/test_new_check.js
+```
+
+## 관련 커밋
+
+| 커밋 | 내용 |
+|---|---|
+| `e66ab84` | Agent 상태와 요청 분류 (LLM 라우터 · 키워드 대체) |
+| `9759b63` | LangGraph Agent 그래프 (tool 선택 · 반복 차단 · tool 별 상한 · 실패 기록 · 실행 로그) |
+| `2ff92f2` | Agent 최종 답변 작성 (유형별 결과 · 대체 답변)과 `run_request` 진입점 |
+| `38108c2` | `/api/agent/run` 과 글쓰기 화면 AI로 점검 |
+| `5e92386` | Agent 호출 가드레일과 초안 점검 검증 보강 |
+| `691f093` | Agent 자연어 요청의 명시 글 번호 검증 |
+| `a351318` | LLM tool 인자의 64비트 밖 정수 500 차단과 MCP 입력 상한 |
+| `e6228e0` | tool 선택 메시지 메타데이터 보존과 "#0" 뒤 글 번호 인식 |
+| `163e478` | tool 선택 메시지 전체에서 64비트 밖 정수 검사 |
+| `c57411a` · `2c87c9b` | Day 3~5 AI 처리 흐름과 실제 시연 기록, README 정리 |
+
+설계 · 계획 : `docs/superpowers/specs/2026-12-12-rag-mcp-agent-design.md` 5절 · `docs/superpowers/plans/2026-12-12-rag-mcp-agent.md`
