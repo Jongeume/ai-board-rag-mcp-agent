@@ -46,3 +46,10 @@
 ```json
 {"run_id": "927e12453c6a411899f159b57cf1f49a", "ts": "2026-12-14T01:13:34", "node": "compose", "kind": "final", "intent": "check_draft", "route_source": "mode", "tools_used": ["detect_duplicate", "suggest_tags", "get_post"], "failures": [], "step_count": 4}
 ```
+
+## 05947b1 (최종 코드) 뒤 재확인 (HEAD 25b70e6 문서 커밋, 서버 재시작 후, 2026-12-14 02:11)
+- 같은 입력으로 "AI로 점검": 중복 medium 0.848, #1(댓글 2) #15(댓글 1) #7 #21, "제안 : 새 글로 올려도 됩니다", 개선 제목 "프로세스와 스레드의 문맥 교환 비용 차이가 궁금합니다", 추천 태그 5개, 사용한 tool detect_duplicate · suggest_tags · get_post, 실패 없음
+- 제목 적용 · 태그 적용 → 저장 → /posts/33 (`GET /api/posts/33` 로 제목 · 태그 5개 확인)
+```json
+{"run_id": "1a267ad173f94b6d8dfae74682f3ee9b", "ts": "2026-12-14T02:11:19", "node": "compose", "kind": "final", "intent": "check_draft", "route_source": "mode", "tools_used": ["detect_duplicate", "suggest_tags", "get_post"], "failures": [], "step_count": 4}
+```
