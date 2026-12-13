@@ -4,7 +4,7 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 
-test("a pending or failed recheck makes both previous suggestions unavailable", async () => {
+function setupPage(fetchJSON) {
   const elements = new Map();
   function item(id) {
     if (!elements.has(id)) {
@@ -20,13 +20,18 @@ test("a pending or failed recheck makes both previous suggestions unavailable", 
   form.elements = { title: { value: "초안" }, body: { value: "원래 본문" }, tags: { value: "초안태그" } };
   form.querySelector = () => item("submit");
 
+  const source = fs.readFileSync(path.join(__dirname, "../static/js/new.js"), "utf8");
+  vm.runInNewContext(source, { document: { getElementById: item }, fetchJSON });
+  return { item, form };
+}
+
+test("a pending or failed recheck makes both previous suggestions unavailable", async () => {
   let fetchResult = Promise.resolve({
     result: { improved_title: "이전 제안", suggested_tags: ["이전태그"] },
     tools_used: [],
     failures: [],
   });
-  const source = fs.readFileSync(path.join(__dirname, "../static/js/new.js"), "utf8");
-  vm.runInNewContext(source, { document: { getElementById: item }, fetchJSON: () => fetchResult });
+  const { item, form } = setupPage(() => fetchResult);
 
   const check = item("ai-check-btn");
   const titleButton = item("apply-title-btn");
@@ -71,4 +76,18 @@ test("a pending or failed recheck makes both previous suggestions unavailable", 
   assert.equal(tagsButton.disabled, true);
   assert.equal(item("ai-check-error").textContent, "");
   assert.equal(item("ai-check-recommendation").textContent, "제안 : 중복 점검을 하지 못해 제안할 수 없습니다");
+});
+
+test("the draft check displays failed steps and clears them when none remain", async () => {
+  let failures = ["a", "b"];
+  const { item } = setupPage(async () => ({ result: {}, tools_used: [], failures }));
+  const check = item("ai-check-btn");
+  const failureLine = item("ai-check-failures");
+
+  await check.click();
+  assert.equal(failureLine.textContent, "실패한 단계 : a / b");
+
+  failures = [];
+  await check.click();
+  assert.equal(failureLine.textContent, "");
 });
