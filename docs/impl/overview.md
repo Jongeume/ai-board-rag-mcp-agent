@@ -125,6 +125,7 @@ flowchart LR
     O --> A["answer + result + tools_used + failures + steps"]
     C & T & X & K & O -.-> LOG["agent_runs.jsonl"]
     X -.->|"MCP 레지스트리까지 간 호출만"| TLOG["tool_calls.jsonl"]
+    O -.->|"대체 search_posts 가 레지스트리에 닿은 경우 (agent 로그에는 run_tools · check_result 줄)"| TLOG
 ```
 
 ## API

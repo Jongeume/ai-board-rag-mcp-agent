@@ -26,7 +26,7 @@
 - 가드레일
 	- 최대 단계 `max_steps = 6` (실행기에 넘어간 호출 수 기준, 반복 · 상한으로 차단된 호출도 포함)
 	- 같은 tool + 같은 인자 반복 차단 (`seen_calls`)
-	- tool 별 실행 상한 `TOOL_LIMIT = 3` (`call_counts`). LLM 호출이 상한의 마지막 1회를 쓰면 필수 tool 의 규칙 재시도 · 관련 글 조회 몫이 사라지므로, 그런 호출은 미리 막는다
+	- tool 별 실행 상한 `TOOL_LIMIT = 3` (`call_counts`). 아직 보충할 필수 tool 의 3번째 LLM 호출은 막는다 (규칙 재시도 몫). 관련 글 조회 몫이 예약돼 있으면 3번째 LLM `get_post` 는 묶음 시작 시점의 미처리 관련 글에 대한 것만 허용한다 (그래서 둘째 후보가 마지막 몫을 쓰면 첫째 후보의 규칙 조회가 상한에 막힐 수 있다)
 	- 필수 tool 단계 예약 `_budget_calls` + 규칙 호출 `_rule_calls` (위 참고)
 	- 댓글 요약은 대상 글 번호와 tool 인자 · 결과의 글 번호가 같은지 확인 (`target_mismatch`)
 	- LLM 이 고른 tool 인자에 64비트 밖 정수 · 순환 참조가 있거나 JSON · 체크포인트로 저장할 수 없으면 실행 전에 빼고 실패로 기록 (`_out_of_int64` · `_can_checkpoint`)
@@ -170,7 +170,7 @@ flowchart TD
     C2 -->|"아니오"| CNT["seen_calls 에 기록, call_counts + 1"]
     CNT --> D{"thread_summary 이고 대상 글 번호가 있고 get_post · summarize_thread 인가"}
     D -->|"예, 인자 post_id 가 int 가 아니거나 ≠ 대상"| X3["오류 ToolMessage : target_mismatch"]
-    D -->|"아니오 · 인자 일치"| E["_tool_response : MCP tool 또는 rag_ask 호출"]
+    D -->|"아니오 · 인자 일치"| E["_tool_response : 등록된 tool(MCP tool · rag_ask) 호출<br/>미등록 이름이면 호출 없이 unknown_tool 오류"]
     E --> F{"대상 검사 대상이고 tool 이 성공했나"}
     F -->|"아니오 (검사 대상 아님 · tool 실패)"| OK["ToolMessage (tool 응답 그대로 : 성공 또는 오류)"]
     F -->|"예"| F2{"결과 글 번호가 int 이고 = 대상인가"}
@@ -246,7 +246,7 @@ sequenceDiagram
         alt 최종 선택에 호출이 있음
             loop run_tools : 호출마다 반복 · 상한 · 예약 · 대상 글 가드레일
                 opt 가드레일 통과
-                    G->>M: 호출 실행 (MCP tool 5개 또는 로컬 rag_ask)
+                    G->>M: 등록된 tool 실행 (MCP tool 5개 또는 로컬 rag_ask, 미등록 이름은 unknown_tool 오류로 기록)
                 end
             end
             G->>G: check_result : 기록, max_steps 에 닿으면 루프 끝
