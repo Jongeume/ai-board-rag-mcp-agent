@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from pydantic_core import PydanticCustomError
 
 from app import db, repo, summary
-from app.rag import store
+from app.rag import jobs, store
 
 
 if TYPE_CHECKING:
@@ -138,8 +138,8 @@ def suggest_tags(inputs: SuggestTagsInput, ctx: ToolContext) -> dict:
 
 
 def detect_duplicate(inputs: DetectDuplicateInput, ctx: ToolContext) -> dict:
-    # Chroma 에서는 색인 대기를 세지 않는다. feat/index-queue 에서 계산한다.
-    pending_index_count = 0
+    with closing(db.connect(ctx.db_path)) as conn:
+        pending_index_count = jobs.pending_index_count(conn)
     hits = _search_draft(inputs.text, ctx, k=inputs.k)
     if not hits:
         return {"level": "low", "top_score": 0.0, "candidates": [], "pending_index_count": pending_index_count}

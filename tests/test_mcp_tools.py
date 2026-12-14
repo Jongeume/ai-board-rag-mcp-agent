@@ -245,6 +245,17 @@ def test_detect_duplicate_reports_pending_index_count(ctx, posts):
     assert response["result"]["pending_index_count"] == 0
 
 
+@pytest.mark.integration
+def test_detect_duplicate_reports_real_pending_count(indexed_ctx):
+    with closing(db.connect(indexed_ctx.db_path)) as conn:
+        repo.create_post(conn, "색인 전 글 하나", "본문", "작성자", [])
+        repo.create_post(conn, "색인 전 글 둘", "본문", "작성자", [])
+
+    response = call_tool("detect_duplicate", {"body": SAMPLE_POSTS[0]["body"]}, indexed_ctx)
+    assert response["ok"] is True
+    assert response["result"]["pending_index_count"] == 2
+
+
 @pytest.mark.parametrize(("dup_high", "dup_medium", "level"), [
     (0.8, 0.6, "high"),
     (0.80001, 0.8, "medium"),

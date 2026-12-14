@@ -3,6 +3,8 @@ from datetime import datetime
 
 from psycopg import Connection
 
+from app.rag import jobs
+
 
 def normalize_tags(raw: list[str] | str | None) -> list[str]:
     if isinstance(raw, str):
@@ -58,6 +60,7 @@ def create_post(
                 "INSERT INTO post_tags (post_id, tag_id) SELECT %s, id FROM tags WHERE name = %s",
                 (post_id, tag),
             )
+        jobs.enqueue(conn, post_id)
     return post_id
 
 
@@ -78,6 +81,7 @@ def add_comment(
             (post_id, author, body, created_at),
         ).fetchone()["id"]
         conn.execute("UPDATE posts SET updated_at = now() WHERE id = %s", (post_id,))
+        jobs.enqueue(conn, post_id)
     return comment_id
 
 
