@@ -1,8 +1,11 @@
 import re
 
+import pytest
+
 from app.db import REPO_ROOT
 
 
+@pytest.mark.integration
 def test_assistant_page(client):
     response = client.get("/assistant")
     assert response.status_code == 200
@@ -28,12 +31,14 @@ def test_assistant_page(client):
     assert "/api/agent/run" in source
 
 
+@pytest.mark.integration
 def test_board_pages_link_to_assistant(client):
     for url in ("/", "/posts/1", "/new"):
         html = client.get(url).get_data(as_text=True)
         assert re.search(r'<nav\b[^>]*>.*?<a\b[^>]*\bhref="/assistant"', html, re.S), url
 
 
+@pytest.mark.integration
 def test_pages_have_fixed_ids(client):
     cases = {"/": ["post-list", "new-post-link"],
              "/new": ["post-form", "post-error"],
@@ -80,6 +85,7 @@ def test_run_disables_debug():
     assert "debug=False" in source
 
 
+@pytest.mark.integration
 def test_new_page_has_ai_check_controls(client):
     html = client.get("/new").get_data(as_text=True)
     for ident in ("ai-check-btn", "ai-check-panel", "ai-check-error", "apply-title-btn", "apply-tags-btn"):

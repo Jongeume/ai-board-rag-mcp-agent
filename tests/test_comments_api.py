@@ -1,3 +1,8 @@
+import pytest
+
+pytestmark = pytest.mark.integration
+
+
 def test_add_comment_shows_in_detail(client):
     pid = client.post("/api/posts", json={"title": "t", "body": "b"}).get_json()["id"]
     r = client.post(f"/api/posts/{pid}/comments", json={"body": " 좋은 질문 ", "author": "student02"})

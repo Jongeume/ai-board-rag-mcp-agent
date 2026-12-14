@@ -1,6 +1,11 @@
 import app.posts as posts_mod
+import pytest
+
 from app.db import connect
 from app.repo import create_post
+
+
+pytestmark = pytest.mark.integration
 
 
 def test_create_then_detail(client):
