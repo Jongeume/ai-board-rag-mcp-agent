@@ -1,5 +1,5 @@
 {
-  "test": ".venv/Scripts/python -m pytest -q -p no:cacheprovider",
-  "commitPaths": ["tests"],
-  "branch": "test/merge-tests"
+  "test": ".venv/Scripts/python -m pytest -q",
+  "commitPaths": ["app", "static", "seed", "scripts", "tests", "docs", "README.md", "run.py"],
+  "branch": "feat/day1-2"
 }
