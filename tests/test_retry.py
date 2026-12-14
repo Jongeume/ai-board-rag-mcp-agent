@@ -112,8 +112,14 @@ def test_retry_after_header_is_fallback(retry_delay, header, expected):
 
 @pytest.mark.parametrize(
     ("retry_delay", "headers", "expected"),
-    [("3600s", {}, 300.0), (None, {"Retry-After": "900"}, 300.0), ("17s", {}, 17.0)],
-    ids=["retry-info-capped", "retry-after-capped", "short-delay-unchanged"],
+    [
+        pytest.param("3600s", {}, 300.0, id="retry-info-capped"),
+        pytest.param(None, {"Retry-After": "900"}, 300.0, id="retry-after-capped"),
+        pytest.param("17s", {}, 17.0, id="short-delay-unchanged"),
+        pytest.param("300s", {}, 300.0, id="retry-info-at-cap"),
+        pytest.param("300.5s", {}, 300.0, id="retry-info-just-over-cap"),
+        pytest.param(None, {"Retry-After": "299"}, 299.0, id="retry-after-just-below-cap"),
+    ],
 )
 def test_server_retry_delay_is_capped(retry_delay, headers, expected):
     details = []

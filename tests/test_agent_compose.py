@@ -158,6 +158,7 @@ def test_failed_duplicate_check_has_no_recommendation(ctx, tmp_path):
 
     assert state["result"]["duplicate"] is None
     assert state["result"]["pending_index_count"] is None
+    assert state["result"]["failed_index_count"] is None
     assert state["result"]["recommendation"] is None
     assert state["result"]["target_post_id"] is None
     attempts = [step for step in state["steps"] if step["tool"] == "detect_duplicate"]

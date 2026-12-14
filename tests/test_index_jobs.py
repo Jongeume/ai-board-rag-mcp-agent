@@ -212,6 +212,47 @@ def test_failed_post_counts_as_failed_not_pending(client, pg_url, failed_post_id
         assert jobs.failed_index_count(conn) == 0
 
 
+def test_failed_with_live_job_counts_as_pending(pg_url):
+    with closing(db.connect(pg_url)) as conn:
+        post_id = repo.create_post(conn, "새 글", "본문", "작성자", [])
+        with conn.transaction():
+            conn.execute("""
+                UPDATE index_jobs SET next_run_at = now() + interval '1 hour'
+                WHERE post_id = %s AND status = 'pending'
+            """, (post_id,))
+            conn.execute("INSERT INTO index_jobs (post_id, status) VALUES (%s, 'failed')", (post_id,))
+            assert jobs.index_counts(conn) == (1, 0)
+
+            conn.execute("""
+                UPDATE index_jobs SET status = 'running', locked_until = now() + interval '5 minutes'
+                WHERE post_id = %s AND status = 'pending'
+            """, (post_id,))
+            assert jobs.index_counts(conn) == (1, 0)
+
+
+def test_index_counts_edge_cases(pg_url):
+    with closing(db.connect(pg_url)) as conn:
+        post_id = repo.create_post(conn, "새 글", "본문", "작성자", [])
+        with conn.transaction():
+            conn.execute("DELETE FROM index_jobs WHERE post_id = %s", (post_id,))
+            assert jobs.index_counts(conn) == (1, 0)
+
+            conn.execute("UPDATE posts SET indexed_at = updated_at WHERE id = %s", (post_id,))
+            conn.execute("INSERT INTO index_jobs (post_id, status) VALUES (%s, 'failed')", (post_id,))
+            assert jobs.index_counts(conn) == (0, 0)
+
+        repo.add_comment(conn, post_id, "독자", "색인 뒤 댓글")
+        with conn.transaction():
+            conn.execute("UPDATE index_jobs SET status = 'failed' WHERE post_id = %s AND status = 'pending'", (post_id,))
+            assert jobs.index_counts(conn) == (0, 1)
+
+            conn.execute("""
+                INSERT INTO index_jobs (post_id, status, last_error)
+                VALUES (%s, 'done', '새 작업으로 넘김: 요청 한도 초과')
+            """, (post_id,))
+            assert jobs.index_counts(conn) == (1, 0)
+
+
 def test_ai_check_shows_failed_index_count(client, failed_post_id, monkeypatch):
     monkeypatch.setattr(embeddings, "embed_texts", fake_embed)
     monkeypatch.setattr(llm, "generate", fake_generate_factory("가짜 답변"))

@@ -31,15 +31,16 @@ def main(argv=None) -> int:
         if models and models != [model]:
             print(f"임베딩 모델이 바뀌었습니다 ({', '.join(models)} → {model}). 전체 재색인합니다")
         with db.connect(args.db) as conn:
+            failed = jobs.failed_index_count(conn)
             count = jobs.enqueue_all(conn)
             total = conn.execute("SELECT count(*) AS count FROM posts").fetchone()["count"]
-            pending, failed = jobs.index_counts(conn)
+            pending = jobs.pending_index_count(conn)
     except psycopg.Error as error:
         print(str(error).partition("\n")[0])
         return 1
 
     print(
-        f"색인 작업 {count}개 등록 (게시글 {total}개, 색인 대기 {pending}개, 색인 실패 {failed}개). "
+        f"색인 작업 {count}개 등록 (게시글 {total}개, 색인 대기 {pending}개, 다시 등록한 색인 실패 {failed}개). "
         "scripts/worker.py 로 처리하세요"
     )
     return 0

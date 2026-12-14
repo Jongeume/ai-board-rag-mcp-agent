@@ -3,6 +3,7 @@ import sys
 from contextlib import closing
 from datetime import timedelta
 from threading import Event
+from unittest.mock import MagicMock, Mock
 
 import psycopg
 import pytest
@@ -332,3 +333,35 @@ def test_build_index_script_enqueues_all_posts(pg_url, capsys):
 
     assert build_index_script.main(["--db", pg_url]) == 0
     assert "색인 작업 0개 등록" in capsys.readouterr().out
+
+
+def test_build_index_reports_failed_before_requeue(pg_url, post_id, capsys):
+    with closing(db.connect(pg_url)) as conn, conn.transaction():
+        conn.execute("UPDATE index_jobs SET status = 'failed' WHERE post_id = %s", (post_id,))
+        assert jobs.index_counts(conn) == (0, 1)
+
+    assert build_index_script.main(["--db", pg_url]) == 0
+    assert "색인 대기 1개, 다시 등록한 색인 실패 1개" in capsys.readouterr().out
+    with closing(db.connect(pg_url)) as conn:
+        assert jobs.index_counts(conn) == (1, 0)
+
+
+def test_build_index_output_uses_counts_on_both_sides_of_enqueue(monkeypatch, capsys):
+    connection = MagicMock()
+    conn = connection.__enter__.return_value
+    conn.execute.return_value.fetchone.return_value = {"count": 1}
+    enqueue_all = Mock(return_value=1)
+
+    def index_counts(_conn):
+        return (1, 0) if enqueue_all.called else (0, 1)
+
+    monkeypatch.setattr(db, "connect", lambda _url: connection)
+    monkeypatch.setattr(store, "indexed_models", lambda _url: [])
+    monkeypatch.setattr(jobs, "enqueue_all", enqueue_all)
+    monkeypatch.setattr(jobs, "index_counts", index_counts)
+
+    assert build_index_script.main(["--db", "unused"]) == 0
+    assert capsys.readouterr().out == (
+        "색인 작업 1개 등록 (게시글 1개, 색인 대기 1개, 다시 등록한 색인 실패 1개). "
+        "scripts/worker.py 로 처리하세요\n"
+    )
