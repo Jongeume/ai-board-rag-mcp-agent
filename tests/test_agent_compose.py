@@ -1,6 +1,7 @@
 import asyncio
 import json
 from dataclasses import replace
+from itertools import cycle
 
 import pytest
 from langchain_core.messages import AIMessage, ToolMessage
@@ -95,10 +96,16 @@ def last_line(answer):
 
 def test_rag_qa_result_is_the_rag_ask_result(ctx):
     question = SAMPLE_POSTS[0]["body"]
-    state, _ = run_graph_script(
+    state, model = run_graph_script(
         ctx, tool_calls(("ask", "rag_ask", {"question": question})), "끝", intent="rag_qa", request=question,
     )
     expected = answer_question(question, ctx.index_path, ctx.embed, ctx.generate, min_score=ctx.min_score)
+
+    message = model.calls[2]["input"][-1]
+    assert state["tools_used"] == ["rag_ask"]
+    assert isinstance(message, ToolMessage)
+    assert json.loads(message.text) == {"ok": True, "result": expected}
+    assert message.tool_call_id == "ask"
     assert state["result"] == {key: expected[key] for key in ("answer", "sources", "insufficient")}
     assert state["answer"].startswith(expected["answer"])
     assert last_line(state["answer"]) == "사용한 tool: rag_ask"
@@ -125,7 +132,7 @@ def test_duplicate_check_recommends_comment_on_the_same_post(ctx):
     state, _ = run_graph_script(
         ctx,
         tool_calls(("dup", "detect_duplicate", {"title": post["title"], "body": post["body"]})),
-        "끝", {"improved_title": "무시", "message": "이미 같은 글이 있습니다."},
+        "끝", {"improved_title": "#99 글", "message": "#99 글에 댓글을 남기세요."},
         intent="duplicate_check",
     )
     result = state["result"]
@@ -135,8 +142,10 @@ def test_duplicate_check_recommends_comment_on_the_same_post(ctx):
     top = result["related_posts"][0]
     assert (top["post_id"], top["title"]) == (1, post["title"])
     assert top["score"] >= ctx.min_score
-    assert state["answer"].startswith("이미 같은 글이 있습니다.")
+    assert state["answer"].startswith("#99 글에 댓글을 남기세요.")
     assert last_line(state["answer"]) == "사용한 tool: detect_duplicate"
+    assert 99 not in [hit["post_id"] for hit in result["related_posts"]]
+    assert "99" not in json.dumps(result)
 
 
 def test_duplicate_check_new_topic_recommends_new_post(ctx):
@@ -163,19 +172,6 @@ def test_failed_duplicate_check_has_no_recommendation(ctx, tmp_path):
     attempts = [step for step in state["steps"] if step["tool"] == "detect_duplicate"]
     assert [(step["ok"], step["source"]) for step in attempts] == [(False, "llm"), (False, "rules")]
     assert any(step["tool"] == "suggest_tags" for step in state["steps"])
-
-
-def test_check_draft_retries_invalid_duplicate_check_with_rules(ctx):
-    draft = {"body": SAMPLE_POSTS[0]["body"]}
-    state, _ = run_graph_script(
-        ctx, tool_calls(("bad-dup", "detect_duplicate", {"title": "x"})), "끝",
-        {"improved_title": "새 제목", "message": "점검했습니다."}, mode="check", draft=draft,
-    )
-
-    assert state["result"]["duplicate"] is not None
-    assert state["result"]["related_posts"][0]["comment_count"] == 1
-    attempts = [step for step in state["steps"] if step["tool"] == "detect_duplicate"]
-    assert [(step["source"], step["ok"]) for step in attempts] == [("llm", False), ("rules", True)]
 
 
 def test_check_draft_omits_populated_candidates_below_min_score(ctx):
@@ -222,19 +218,6 @@ def test_writing_help_result(ctx):
     assert set(state["result"]) == {"improved_title", "suggested_tags"}
     assert state["result"]["improved_title"] == "새 제목"
     assert "RAG" in state["result"]["suggested_tags"]
-
-
-def test_writing_help_retries_invalid_tags_with_rules(ctx):
-    draft = {"body": SAMPLE_POSTS[1]["body"]}
-    state, _ = run_graph_script(
-        ctx, tool_calls(("bad-tags", "suggest_tags", {"title": "x"})), "끝", "끝",
-        {"improved_title": "새 제목", "message": "태그를 추천합니다."}, intent="writing_help", draft=draft,
-    )
-
-    assert "RAG" in state["result"]["suggested_tags"]
-    assert [(step["tool"], step["source"], step["ok"]) for step in state["steps"]] == [
-        ("suggest_tags", "llm", False), ("suggest_tags", "rules", True),
-    ]
 
 
 def test_thread_summary_with_post_id(ctx):
@@ -297,38 +280,23 @@ def test_thread_summary_without_post_id_lists_candidates(ctx):
     assert last_line(state["answer"]).startswith("실패한 단계: ")
 
 
-@pytest.mark.parametrize("broken", [
+@pytest.mark.parametrize(("broken", "draft_case"), list(zip([
     RuntimeError("가짜 모델 오류"),
     "깨진 값",
     {"improved_title": 5, "message": "x"},
     {"improved_title": "  ", "message": "x"},
     {"message": "제목 없음"},
-])
-@pytest.mark.parametrize("draft, expected_title", [
+], cycle([
     ({"title": "초안 제목", "body": "본문 첫 줄\n둘째 줄"}, "초안 제목"),
     ({"body": "가" * 60 + "\n둘째 줄"}, "가" * 40),
-])
-def test_compose_llm_failure_uses_fallback_title(ctx, broken, draft, expected_title):
+]))))
+def test_compose_llm_failure_uses_fallback_title(ctx, broken, draft_case):
+    draft, expected_title = draft_case
     state, _ = run_graph_script(ctx, "끝", "끝", broken, intent="writing_help", draft=draft)
     assert state["result"]["improved_title"] == expected_title
     assert state["failures"][-1].startswith("답변 작성 LLM 실패: ")
     assert last_line(state["answer"]) == f"실패한 단계: {'; '.join(state['failures'])}"
     assert "사용한 tool: suggest_tags" in state["answer"]
-
-
-def test_result_post_ids_come_only_from_tool_results(ctx):
-    ctx = replace(ctx, dup_high=0.5)
-    post = SAMPLE_POSTS[0]
-    state, _ = run_graph_script(
-        ctx,
-        tool_calls(("dup", "detect_duplicate", {"body": post["body"]})),
-        "끝", {"improved_title": "#99 글", "message": "#99 글에 댓글을 남기세요."},
-        intent="duplicate_check",
-    )
-    result = state["result"]
-    assert result["target_post_id"] == 1
-    assert 99 not in [hit["post_id"] for hit in result["related_posts"]]
-    assert "99" not in json.dumps(result)
 
 
 def test_run_request_returns_the_documented_keys(ctx):

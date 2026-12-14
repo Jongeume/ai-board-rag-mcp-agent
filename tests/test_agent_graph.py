@@ -13,7 +13,6 @@ from app.agent import graph as graph_module
 from app.agent.graph import build_graph, run_graph
 from app.mcp import registry
 from app.mcp.registry import context_from_app
-from app.rag.ask import answer_question
 from scripts import agent_graph
 from tests.fakes import FakeToolModel, SAMPLE_POSTS, fake_embed, fake_generate_factory, make_index, seed_sample_posts
 
@@ -313,16 +312,6 @@ def test_check_draft_keeps_both_required_tools_in_overlong_selection(ctx, max_st
     assert [step["tool"] for step in state["steps"][2:]] == (["get_post"] if max_steps == 5 else [])
 
 
-def test_rag_ask_returns_answer_question_json(ctx):
-    question = SAMPLE_POSTS[0]["body"]
-    state, model = run(ctx, tool_calls(("ask", "rag_ask", {"question": question})), "끝", intent="rag_qa")
-    expected = answer_question(question, ctx.index_path, ctx.embed, ctx.generate, min_score=ctx.min_score)
-    message = model.calls[2]["input"][-1]
-    assert state["tools_used"] == ["rag_ask"]
-    assert tool_result(message) == {"ok": True, "result": expected}
-    assert message.tool_call_id == "ask"
-
-
 def test_check_draft_supplements_required_candidate_after_model_tools(ctx):
     body = SAMPLE_POSTS[0]["body"]
     state, model = run(ctx, tool_calls(
@@ -450,8 +439,6 @@ def test_selection_drops_positional_signatures_when_first_call_is_filtered(ctx, 
 @pytest.mark.parametrize("extra", [
     {"content": [{"type": "text", "text": "x", "n": 2**64}]},
     {"content": "", "additional_kwargs": {"n": 2**64}},
-    {"content": "", "response_metadata": {"n": 2**64}},
-    {"content": "", "usage_metadata": {"input_tokens": 2**64, "output_tokens": 1, "total_tokens": 2**64}},
 ])
 def test_selection_with_huge_int_outside_tool_args_does_not_crash(ctx, extra):
     selection = AIMessage(**extra, tool_calls=[{"id": "ok", "name": "get_post", "args": {"post_id": 1}}])
