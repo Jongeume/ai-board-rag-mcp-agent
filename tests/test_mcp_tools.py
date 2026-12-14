@@ -230,6 +230,7 @@ def test_detect_duplicate_rates_unrelated_body_low(indexed_ctx):
     assert response["result"]["top_score"] < indexed_ctx.dup_medium
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("posts", [SAMPLE_POSTS, []], ids=["with-candidates", "empty-index"])
 def test_detect_duplicate_reports_pending_index_count(ctx, posts):
     make_index(posts, ctx.index_path)
