@@ -154,6 +154,7 @@ def test_summarize_thread_preserves_generation_error(ctx, posts):
     }
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("title_args", [{}, {"title": ""}])
 def test_suggest_tags_ranks_similar_posts_with_optional_title(indexed_ctx, title_args):
     args = {"body": SAMPLE_POSTS[1]["body"], "limit": 2, **title_args}
@@ -165,6 +166,7 @@ def test_suggest_tags_ranks_similar_posts_with_optional_title(indexed_ctx, title
     indexed_ctx.generate.assert_not_called()
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("args", [
     {"title": "RAG 학습 노트", "body": "새로운 주제 소개"},
     {"body": "운영체제 학습 노트"},
@@ -207,6 +209,7 @@ def test_draft_tools_report_missing_index(ctx, name):
     assert not Path(ctx.index_path).exists()
 
 
+@pytest.mark.integration
 def test_detect_duplicate_ranks_identical_body_first(indexed_ctx):
     post = SAMPLE_POSTS[0]
     response = call_tool("detect_duplicate", {"body": post["body"], "k": 1}, indexed_ctx)
@@ -219,6 +222,7 @@ def test_detect_duplicate_ranks_identical_body_first(indexed_ctx):
     ]
 
 
+@pytest.mark.integration
 def test_detect_duplicate_rates_unrelated_body_low(indexed_ctx):
     response = call_tool("detect_duplicate", {"body": "오늘 점심은 김밥."}, indexed_ctx)
     assert response["ok"] is True
@@ -246,6 +250,7 @@ def test_detect_duplicate_uses_context_thresholds_and_searches_full_draft(
     search.assert_called_once_with(ctx.index_path, [1.0], k=5)
 
 
+@pytest.mark.integration
 def test_detect_duplicate_rates_empty_index_low(ctx):
     make_index([], ctx.index_path)
     assert call_tool("detect_duplicate", {"body": "초안"}, replace(ctx, embed=fake_embed)) == {

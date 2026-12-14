@@ -17,6 +17,9 @@ from scripts import agent_graph
 from tests.fakes import FakeToolModel, SAMPLE_POSTS, fake_embed, fake_generate_factory, make_index, seed_sample_posts
 
 
+pytestmark = pytest.mark.integration
+
+
 @pytest.fixture
 def ctx(app):
     ctx = replace(context_from_app(app), embed=fake_embed, generate=fake_generate_factory("가짜 답변"))

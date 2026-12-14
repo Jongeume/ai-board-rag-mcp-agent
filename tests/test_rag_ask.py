@@ -112,6 +112,7 @@ def generate_reply(monkeypatch):
     return generate
 
 
+@pytest.mark.integration
 def test_api_returns_answer_and_exact_sources(app, client, generate_reply):
     path = app.config["RAG_INDEX_PATH"]
     make_index(SAMPLE_POSTS, path)
@@ -130,6 +131,7 @@ def test_api_returns_answer_and_exact_sources(app, client, generate_reply):
     assert generate_reply.call_count == 1
 
 
+@pytest.mark.integration
 def test_api_unrelated_question_skips_generation(app, client, generate_reply):
     make_index(SAMPLE_POSTS, app.config["RAG_INDEX_PATH"])
 
@@ -140,6 +142,7 @@ def test_api_unrelated_question_skips_generation(app, client, generate_reply):
     generate_reply.assert_not_called()
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize(
     ("payload", "message"),
     [
@@ -165,6 +168,7 @@ def test_api_rejects_invalid_json_values(client, monkeypatch, payload, message):
     embed.assert_not_called()
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("content_type", ["text/plain", "application/json"])
 def test_api_rejects_non_json_body(client, content_type):
     response = client.post(ASK_URL, data="invalid JSON", content_type=content_type)
@@ -173,6 +177,7 @@ def test_api_rejects_non_json_body(client, content_type):
     assert response.get_json() == {"error": "JSON 본문이 필요합니다"}
 
 
+@pytest.mark.integration
 def test_api_missing_index(app, client, generate_reply):
     response = client.post(ASK_URL, json={"question": QUESTION})
 
@@ -182,6 +187,7 @@ def test_api_missing_index(app, client, generate_reply):
     generate_reply.assert_not_called()
 
 
+@pytest.mark.integration
 def test_api_index_dimension_mismatch(app, client, monkeypatch, generate_reply):
     make_index(SAMPLE_POSTS, app.config["RAG_INDEX_PATH"])
     monkeypatch.setattr(embeddings, "embed_texts", Mock(return_value=[[1.0]]))
@@ -195,6 +201,7 @@ def test_api_index_dimension_mismatch(app, client, monkeypatch, generate_reply):
     generate_reply.assert_not_called()
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize(("module", "name"), [(embeddings, "embed_texts"), (llm, "generate")])
 def test_api_llm_error(app, client, monkeypatch, generate_reply, module, name):
     make_index(SAMPLE_POSTS, app.config["RAG_INDEX_PATH"])
@@ -207,6 +214,7 @@ def test_api_llm_error(app, client, monkeypatch, generate_reply, module, name):
     assert response.get_json() == {"error": message}
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize(
     ("min_score", "insufficient"), [("1", True), ("bad", False), ("nan", False)]
 )
@@ -228,6 +236,7 @@ def test_api_applies_configured_threshold(db_path, tmp_path, monkeypatch, genera
         generate_reply.assert_called_once()
 
 
+@pytest.mark.integration
 def test_app_settings_defaults_and_relative_paths(db_path, tmp_path, monkeypatch):
     monkeypatch.setattr("app.load_dotenv", lambda: None)
     monkeypatch.setattr(db, "REPO_ROOT", tmp_path)

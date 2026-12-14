@@ -91,6 +91,7 @@ def test_sdk_error_becomes_llm_error(monkeypatch):
     assert str(e.value) == ("Gemini 호출 실패: " + "x" * 500)[:200]
 
 
+@pytest.mark.integration
 def test_smoke_script_without_key(tmp_path):
     env = dict(os.environ, GEMINI_API_KEY="", GEMINI_MODEL="smoke-model")
     r = subprocess.run([sys.executable, str(REPO_ROOT / "scripts" / "llm_smoke.py")], cwd=REPO_ROOT, env=env,
