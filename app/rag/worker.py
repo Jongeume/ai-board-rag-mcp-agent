@@ -8,7 +8,7 @@ import psycopg
 from pgvector import Vector
 
 from app import db, repo
-from app.rag import documents, embeddings, retry, store
+from app.rag import documents, embeddings, jobs, retry, store
 
 
 LEASE_SECONDS = 300
@@ -90,13 +90,18 @@ class Worker:
                 WHERE id = %(post_id)s AND (indexed_at IS NULL OR indexed_at <= %(updated_at)s)
                 RETURNING id
             """, {"updated_at": updated_at, "post_id": lease.post_id}).fetchone()
-            if post is None:
-                lease.finish(conn)
-                return "stale"
-
-            store.replace_post_chunks(conn, lease.post_id, rows, store.current_embed_model())
+            if post is not None:
+                store.replace_post_chunks(conn, lease.post_id, rows, store.current_embed_model())
             lease.finish(conn)
-            return "done"
+
+            # Read after concurrent comment updates, even if the guarded UPDATE matched no row.
+            pending = conn.execute("""
+                SELECT updated_at > indexed_at OR indexed_at IS NULL AS needs_index
+                FROM posts WHERE id = %s FOR NO KEY UPDATE
+            """, (lease.post_id,)).fetchone()
+            if pending is not None and pending["needs_index"]:
+                jobs.enqueue(conn, lease.post_id)
+            return "stale" if post is None else "done"
 
     def _record_failure(self, lease: _Lease, failure: retry.Failure, wait: float | None) -> str:
         with db.connect(self.url) as conn:

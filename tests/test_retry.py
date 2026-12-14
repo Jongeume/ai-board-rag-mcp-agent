@@ -33,6 +33,13 @@ def test_429_and_5xx_and_timeouts_are_transient(error):
     assert classify_error(_wrap(error)).transient is True
 
 
+@pytest.mark.parametrize("error_name", ["ReadTimeout", "ConnectError"])
+def test_httpx_errors_are_transient(error_name):
+    httpx = pytest.importorskip("httpx")
+    error = getattr(httpx, error_name)("x")
+    assert classify_error(_wrap(error)).transient is True
+
+
 def test_missing_key_and_bad_request_are_permanent():
     missing_key = classify_error(LLMError("GEMINI_API_KEY가 설정되지 않았습니다"))
     assert missing_key.transient is False

@@ -141,6 +141,19 @@ def test_two_workers_take_a_job_once(pg_url, client):
     assert (job["post_id"], job["status"], job["attempts"]) == (post_id, "done", 1)
 
 
+def test_claim_skips_row_locked_by_another_transaction(pg_url, client):
+    _create_post(client)
+    job, = _job_rows(pg_url)
+    worker = Worker(pg_url, embed=fakes.fake_embed)
+
+    with closing(db.connect(pg_url)) as locker:
+        locker.execute("SELECT id FROM index_jobs WHERE id = %s FOR UPDATE", (job["id"],))
+        with _in_thread(worker.run_once, on_exit=locker.rollback) as result:
+            assert result.result(timeout=5) == "idle"
+
+    assert worker.run_once() == "done"
+
+
 def test_two_workers_drain_many_jobs_without_duplicates(pg_url):
     with closing(db.connect(pg_url)) as conn, conn.transaction():
         post_ids = {
@@ -226,6 +239,38 @@ def test_comment_during_embedding_is_reindexed(pg_url, client):
     ]
 
     assert Worker(pg_url, embed=fakes.fake_embed).run_once() == "done"
+    stamps = _stamps(pg_url, post_id)
+    assert stamps["indexed_at"] == stamps["updated_at"]
+    assert _pending_count(pg_url) == 0
+    assert any(COMMENT in chunk["text"] for chunk in _chunks(pg_url, post_id))
+
+
+def test_uncommitted_comment_during_claim_is_reindexed(pg_url, client):
+    post_id = _create_post(client)
+    worker = Worker(pg_url, embed=fakes.fake_embed)
+    assert worker.run_once() == "done"
+    with db.connect(pg_url) as conn:
+        jobs.enqueue(conn, post_id)
+
+    entered = Event()
+
+    def signal_embedding(texts, task):
+        entered.set()
+        return fakes.fake_embed(texts, task)
+
+    worker = Worker(pg_url, embed=signal_embedding)
+    with closing(db.connect(pg_url)) as writer:
+        repo.add_comment(writer, post_id, "독자", COMMENT, commit=False)
+        with _in_thread(worker.run_once, on_exit=writer.rollback) as result:
+            assert entered.wait(timeout=TIMEOUT), "worker did not claim the job and enter embedding"
+            writer.commit()
+
+    assert result.result(timeout=TIMEOUT) == "done"
+    stamps = _stamps(pg_url, post_id)
+    assert stamps["updated_at"] > stamps["indexed_at"]
+    assert [job["post_id"] for job in _job_rows(pg_url) if job["status"] == "pending"] == [post_id]
+
+    assert worker.run_once() == "done"
     stamps = _stamps(pg_url, post_id)
     assert stamps["indexed_at"] == stamps["updated_at"]
     assert _pending_count(pg_url) == 0

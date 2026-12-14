@@ -47,6 +47,22 @@ def test_comment_after_done_registers_new_job(client, pg_url):
         assert [row["status"] for row in rows] == ["done", "pending"]
 
 
+def test_comment_updated_at_is_monotonic(pg_url):
+    with closing(db.connect(pg_url)) as conn:
+        post_id = repo.create_post(conn, "새 글", "본문", "작성자", [])
+        with conn.transaction():
+            future_stamp = conn.execute("""
+                UPDATE posts SET updated_at = now() + interval '1 hour'
+                WHERE id = %s RETURNING updated_at
+            """, (post_id,)).fetchone()["updated_at"]
+
+        repo.add_comment(conn, post_id, "독자", "새 댓글")
+        updated_at = conn.execute(
+            "SELECT updated_at FROM posts WHERE id = %s", (post_id,),
+        ).fetchone()["updated_at"]
+        assert updated_at > future_stamp
+
+
 def test_failed_post_save_leaves_no_job(pg_url):
     with closing(db.connect(pg_url)) as conn:
         with pytest.raises(psycopg.Error):
@@ -88,6 +104,24 @@ def test_failed_job_registration_rolls_back_post(client, pg_url, monkeypatch):
         assert conn.execute(
             "SELECT updated_at FROM posts WHERE id = %s", (post_id,),
         ).fetchone()["updated_at"] == updated_at
+
+
+def test_failed_after_enqueue_rolls_back_job(client, pg_url, monkeypatch):
+    enqueue = jobs.enqueue
+
+    def enqueue_then_fail(conn, post_id):
+        enqueue(conn, post_id)
+        assert conn.execute(
+            "SELECT status FROM index_jobs WHERE post_id = %s", (post_id,),
+        ).fetchone()["status"] == "pending"
+        raise psycopg.errors.CheckViolation("색인 작업 등록 후 실패")
+
+    monkeypatch.setattr(jobs, "enqueue", enqueue_then_fail)
+    response = client.post("/api/posts", json={"title": "새 글", "body": "본문"})
+    assert response.status_code == 500
+    with closing(db.connect(pg_url)) as conn:
+        assert conn.execute("SELECT count(*) AS count FROM posts").fetchone()["count"] == 0
+        assert conn.execute("SELECT count(*) AS count FROM index_jobs").fetchone()["count"] == 0
 
 
 def test_enqueue_all_counts_only_new_pending_jobs(pg_url):

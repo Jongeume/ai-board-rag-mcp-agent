@@ -80,7 +80,10 @@ def add_comment(
             "INSERT INTO comments (post_id, author, body, created_at) VALUES (%s, %s, %s, %s) RETURNING id",
             (post_id, author, body, created_at),
         ).fetchone()["id"]
-        conn.execute("UPDATE posts SET updated_at = now() WHERE id = %s", (post_id,))
+        conn.execute("""
+            UPDATE posts SET updated_at = GREATEST(now(), updated_at + interval '1 microsecond')
+            WHERE id = %s
+        """, (post_id,))
         jobs.enqueue(conn, post_id)
     return comment_id
 

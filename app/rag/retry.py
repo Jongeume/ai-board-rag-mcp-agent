@@ -6,11 +6,19 @@ import httpx2
 import psycopg
 from google.genai.errors import APIError
 
+try:
+    import httpx
+except ImportError:
+    httpx = None
+
 
 MAX_RETRIES = 5
 BASE_DELAY = 2.0
 JITTER = 1.0
 _RETRY_INFO_TYPE = "type.googleapis.com/google.rpc.RetryInfo"
+_TRANSIENT_ERRORS = (TimeoutError, ConnectionError, httpx2.TransportError, psycopg.Error)
+if httpx is not None:
+    _TRANSIENT_ERRORS += (httpx.TimeoutException, httpx.TransportError)
 
 
 @dataclass(frozen=True)
@@ -31,7 +39,7 @@ def classify_error(exc: BaseException) -> Failure:
             if isinstance(code, int) and (code in (429, 408) or 500 <= code <= 599):
                 return Failure(True, message, server_retry_delay(error))
             return Failure(False, message)
-        if isinstance(error, (TimeoutError, ConnectionError, httpx2.TransportError, psycopg.Error)):
+        if isinstance(error, _TRANSIENT_ERRORS):
             return Failure(True, message)
 
         error = error.__cause__ if error.__cause__ is not None else error.__context__

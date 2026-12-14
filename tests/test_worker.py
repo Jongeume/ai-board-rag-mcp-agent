@@ -21,6 +21,7 @@ TITLE = "프로세스 문맥 교환 비용"
 BODY = "프로세스 문맥 교환 때 주소 공간이 바뀌며 캐시와 주소 변환 비용이 발생한다. 스레드 교환과 차이를 정리했다."
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("mode", ["--drain", "--once"])
 def test_worker_script_reports_unreachable_db(mode):
     url = "postgresql://board:board@127.0.0.1:1/x"
