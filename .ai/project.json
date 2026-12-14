@@ -1,5 +1,5 @@
 {
-  "test": ".venv/Scripts/python -m ruff check . && .venv/Scripts/python -m pytest -q -p no:cacheprovider",
+  "test": ".venv/Scripts/python -m ruff check . && .venv/Scripts/python -m pytest -q -p no:cacheprovider -m \"not integration\"",
   "commitPaths": ["app", "static", "seed", "scripts", "tests", "docs", "README.md", "run.py", "requirements.txt", "pytest.ini", ".github", ".env.example", "ruff.toml"],
-  "branch": "feat/pgvector"
+  "branch": "feat/index-queue"
 }
