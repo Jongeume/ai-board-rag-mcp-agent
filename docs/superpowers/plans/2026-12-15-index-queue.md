@@ -212,6 +212,8 @@
 
 ### Task 6: 색인 실패 글 따로 세기 · 서버 재시도 지연 상한 300초
 
+> 실패 글 정의와 build_index 출력 문구는 Task 7 · Task 8 로 대체되었다 (최종 정의 : 색인 대기 글 중 대기 · 실행 중 작업이 없고 `failed` 작업이 하나라도 있는 글).
+
 **Files:** Modify `app/rag/jobs.py`, `app/mcp/tools.py` (`detect_duplicate`), `app/agent/compose.py` (`_duplicate_parts` · 결과에 `failed_index_count` 전달만 — 이 Task 에 한해 허용), `static/js/new.js` (표시 한 줄 — 이 Task 에 한해 허용), `app/rag/retry.py`, `scripts/build_index.py` (출력에 실패 수), `README.md` (실행 절의 "아직 색인 중" 설명 옆에 "색인 실패" 한 줄)
 Tests: `tests/test_retry.py`, `tests/test_index_jobs.py`, `tests/test_mcp_tools.py`, `tests/test_agent_compose.py` (결과 키 집합에 `failed_index_count` 추가만), `tests/test_new_check.js`, `tests/test_worker.py`
 
