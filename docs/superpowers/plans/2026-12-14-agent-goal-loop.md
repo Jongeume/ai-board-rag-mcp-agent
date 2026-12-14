@@ -231,3 +231,39 @@ check_result ─ 알릴 빈 칸 있음 · iterations < max_steps → select_tool
 - [ ] **Step 2: 실패 확인** — `.venv/Scripts/python -m pytest -q tests/test_agent_graph.py` 의 새 테스트 FAIL.
 - [ ] **Step 3: 구현** — 위 규칙 1~4.
 - [ ] **Step 4: 통과 확인** — 같은 명령 PASS, 기존 테스트도 PASS.
+
+### Task 6: 선택 실패 시 기본 tool 1회 (주인 결정 12-14, 과제 9절 "최소 1회 호출")
+
+결정문 원문 : `.ai/runs/agent-goal-loop/fallback/decision.md`. 기본 tool 매핑은 설계 1.2 출력 칸과 모두 맞는다 (thread_summary 번호 있음은 칸이 둘인데 `get_post` 가 "글" 칸을 채운다).
+
+**Files:**
+- Modify: `app/agent/graph.py`, `app/agent/state.py`
+- Test: `tests/test_agent_graph.py` (그래프 모양 테스트 포함), `tests/test_agent_compose.py` (`test_run_request_without_a_model_reports_unchecked_slots` 기대값)
+
+**Interfaces:**
+- 상태 : `selection_failed: bool` — 가장 최근 `select_tool` 의 모델 호출이 예외(모델 없음 포함)로 끝났으면 참, 모델이 응답했으면 거짓.
+- 새 노드 `fallback` : `select_tool` 의 `"끝"` 경로에서 조건이 맞으면 `fallback` → `compose`, 아니면 `compose`. 조건 이름 `"기본 tool"`.
+- `steps[].source` 는 `"llm"` 또는 `"fallback"`.
+
+규칙:
+1. **조건** : `selection_failed` 가 참이고 `state["steps"]` 가 비었을 때만 (성공 · 실패 · 차단 포함 tool 호출 0회). LLM 이 스스로 끝낸 경우(모델 응답이 있고 tool 없음) · 반복 상한 도달(`check_result` → compose 경로) · 인자 오류만 낸 경우에는 보충하지 않는다 (D4 유지).
+2. **기본 tool · 인자** (설계 1.2 출력 칸 기준)
+   - rag_qa → `rag_ask {"question": request}`
+   - thread_summary (post_id 있음) → `get_post {"post_id": post_id}`
+   - check_draft · duplicate_check → `detect_duplicate {"body": 초안 본문(없거나 공백이면 request), "title": 초안 제목(있을 때만)}`
+   - writing_help → `suggest_tags` (같은 인자)
+   - 그 밖 (thread_summary 번호 없음 등) → `search_posts {"keyword": intent.extract_keyword(request) 또는 request.strip()[:100]}`. 둘 다 비면 호출하지 않고 `failures` 에 `기본 tool 을 부를 인자가 없습니다` .
+3. **같은 실행 경로** : `run_tools` 의 호출 처리(같은 호출 차단 · tool 별 3회 상한 · target 검사 · 채울 수 없는 칸 꼬리 · steps · tools_used · failures)를 함수 하나로 빼서 `run_tools` 와 `fallback` 이 함께 쓴다. MCP 입력 검증도 그대로 거친다. `fallback` 은 `AIMessage(content="", tool_calls=[호출])` 과 그 `ToolMessage` 를 대화에 넣는다. 반복 수(`iterations`)는 늘리지 않는다.
+4. **드러내기** : step `source == "fallback"`, 성공하면 `tools_used` 에 이름. 실행 로그에 `node == "fallback"` 줄(`tool`, `ok`)을 남긴다. compose 는 fallback step 이 있으면 `answer` 맨 앞에 `모델을 쓸 수 없어 기본 tool(<이름>)로 대신했습니다.` 한 줄을 넣는다.
+
+- [ ] **Step 1: 실패하는 테스트**
+  - `test_fallback_runs_default_tool_when_model_is_missing` (parametrize 5유형 + thread_summary 번호 없음) : 모델 없음(`model=None`) → steps 가 정확히 1개, `source == "fallback"`, tool 이 위 매핑, `tools_used` 에 있음(성공 시), `answer` 가 `모델을 쓸 수 없어 기본 tool(` 로 시작, 실행 로그에 `node == "fallback"` 한 줄.
+  - `test_fallback_runs_once_after_two_model_errors` : 가짜 모델이 선택에서 `RuntimeError` 를 두 번 (첫 선택 · 다시 알림 뒤) → fallback 1회, `iterations == 0`.
+  - `test_no_fallback_when_model_ends_by_itself` : 가짜 모델이 "끝" 두 번 → steps 비어 있음.
+  - `test_no_fallback_at_iteration_limit` : `max_steps=2`, 모델이 칸과 무관한 호출만 → fallback step 없음, `최대 반복(2회)에 도달해 멈췄습니다`.
+  - `test_no_fallback_after_any_tool_call` : 모델이 실패하는 호출 1회 뒤 예외 두 번 → fallback 없음.
+  - `test_fallback_goes_through_input_validation` : check_draft 초안 본문이 5000자를 넘는 경우 등 MCP 검증 실패 → step `ok == False`, `invalid_input` 이유가 `failures` 에.
+  - 그래프 모양 테스트 : 노드에 `fallback`, 간선 `("select_tool", "fallback", True)` · `("fallback", "compose", False)`, 조건 이름 `"기본 tool"` 추가.
+- [ ] **Step 2: 실패 확인** — `.venv/Scripts/python -m pytest -q tests/test_agent_graph.py tests/test_agent_compose.py` 새 테스트 FAIL.
+- [ ] **Step 3: 구현** — 위 규칙 1~4.
+- [ ] **Step 4: 통과 확인** — 같은 명령 PASS, `.venv/Scripts/ruff check .` 통과.
