@@ -1,0 +1,20 @@
+[
+  {
+    "id": "t4-ci-label",
+    "title": "ci: full-checks 라벨 트리거 (dev 대상 PR), README 남은 SQLite · Chroma 표현 정리",
+    "body": "계획 docs/superpowers/plans/2026-12-14-pgvector.md Task 4.\n- full-checks : dev 대상 PR 은 full-checks 라벨이 있을 때만, main 대상 PR · push main · workflow_dispatch 는 그대로\n- concurrency group 을 워크플로마다 따로\n\n구현 : Codex",
+    "prompt": "이 Task : 계획의 'Task 4: 전체 job 라벨 트리거 · README 남은 SQLite/Chroma 표현' 전부. 통과 조건은 Task 4 Step 4 그대로. 계획 : docs/superpowers/plans/2026-12-14-pgvector.md (Global Constraints 와 '추가 Task' 절). 지킬 것 : app/agent/* 와 tests/test_agent_*.py 는 고치지 않는다. 이 Task 의 Files 밖은 고치지 않는다. 계획과 다르게 해야 하면 계획을 따르고 다른 점을 보고에 적는다. 로컬 Docker 컨테이너 board-pg (pgvector/pgvector:0.8.1-pg17, localhost:5432, board/board) 가 떠 있다. 가상환경 .venv. 커밋하지 않는다."
+  },
+  {
+    "id": "t5-chunk-ranking",
+    "title": "test: chunk 단위 1·2위 점수 차 단언을 pgvector 회귀 테스트로 되살림",
+    "body": "계획 docs/superpowers/plans/2026-12-14-pgvector.md Task 5 (주인 결정 12-14).\n옛 tests/test_fakes.py::test_sample_post_ranking_and_unrelated_query_scores 의 chunk 단위 단언\n\n구현 : Codex",
+    "prompt": "이 Task : 계획의 'Task 5: chunk 단위 순위 단언 되살리기 (주인 결정)' 전부. 단언 값은 계획 그대로 (0.2 · 0.3). 성립하지 않으면 단언을 바꾸지 말고 실제 값을 보고. 계획 : docs/superpowers/plans/2026-12-14-pgvector.md (Global Constraints 와 '추가 Task' 절). 지킬 것 : app/agent/* 와 tests/test_agent_*.py 는 고치지 않는다. 이 Task 의 Files 밖은 고치지 않는다. 계획과 다르게 해야 하면 계획을 따르고 다른 점을 보고에 적는다. 로컬 Docker 컨테이너 board-pg (pgvector/pgvector:0.8.1-pg17, localhost:5432, board/board) 가 떠 있다. 가상환경 .venv. 커밋하지 않는다."
+  },
+  {
+    "id": "t6-indexed-at-snapshot",
+    "title": "fix: indexed_at 을 임베딩 전에 읽은 updated_at 으로 기록",
+    "body": "계획 docs/superpowers/plans/2026-12-14-pgvector.md Task 6 (설계 2.2, 독립 검증 중간 3).\n색인 중 달린 댓글이 색인된 것으로 표시되던 문제\n\n구현 : Codex",
+    "prompt": "이 Task : 계획의 'Task 6: indexed_at 은 읽을 때 기억한 updated_at (설계 2.2)' 전부. 통과 조건은 Task 6 Step 4 그대로. 계획 : docs/superpowers/plans/2026-12-14-pgvector.md (Global Constraints 와 '추가 Task' 절). 지킬 것 : app/agent/* 와 tests/test_agent_*.py 는 고치지 않는다. 이 Task 의 Files 밖은 고치지 않는다. 계획과 다르게 해야 하면 계획을 따르고 다른 점을 보고에 적는다. 로컬 Docker 컨테이너 board-pg (pgvector/pgvector:0.8.1-pg17, localhost:5432, board/board) 가 떠 있다. 가상환경 .venv. 커밋하지 않는다."
+  }
+]

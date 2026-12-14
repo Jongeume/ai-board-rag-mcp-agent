@@ -27,7 +27,7 @@ def indexed_ctx(ctx):
 
 
 @pytest.fixture
-def posts(db_path):
+def posts(pg_url):
     records = [
         ("Next day", "RAG", ["AI"], "2026-12-13T00:00:00"),
         ("Rag notes", "제목에만 키워드", ["AI"], "2026-12-12T09:30:00"),
@@ -35,7 +35,7 @@ def posts(db_path):
         ("Old notes", "RAG", ["AI"], "2026-12-09T23:59:59"),
         ("중간 날짜", "다른 주제", ["AI"], "2026-12-11T18:00:00"),
     ]
-    with closing(db.connect(str(db_path))) as conn:
+    with closing(db.connect(pg_url)) as conn:
         results = []
         for title, body, tags, created_at in records:
             post_id = repo.create_post(conn, title, body, "작성자", tags, created_at)
@@ -199,6 +199,7 @@ def test_suggest_tags_sums_scores_and_filters_tags_missing_from_db(ctx, monkeypa
 
 @pytest.mark.parametrize("name", ["suggest_tags", "detect_duplicate"])
 def test_draft_tools_report_missing_index(ctx, name):
+    seed_sample_posts(ctx.db_path)
     assert call_tool(name, {"body": "초안"}, replace(ctx, embed=fake_embed)) == {
         "ok": False,
         "error": {
@@ -233,6 +234,8 @@ def test_detect_duplicate_rates_unrelated_body_low(indexed_ctx):
 @pytest.mark.integration
 @pytest.mark.parametrize("posts", [SAMPLE_POSTS, []], ids=["with-candidates", "empty-index"])
 def test_detect_duplicate_reports_pending_index_count(ctx, posts):
+    if posts:
+        seed_sample_posts(ctx.db_path)
     make_index(posts, ctx.index_path)
     response = call_tool(
         "detect_duplicate", {"body": SAMPLE_POSTS[0]["body"]}, replace(ctx, embed=fake_embed),
@@ -347,7 +350,7 @@ def test_list_tools_exposes_model_schemas():
 def test_context_helpers_agree_on_defaults(app, tmp_path, monkeypatch, empty):
     monkeypatch.setattr(db, "REPO_ROOT", tmp_path)
     settings = {
-        "DATABASE_PATH": empty, "RAG_INDEX_PATH": empty, "TOOL_LOG_PATH": empty,
+        "DATABASE_URL": empty, "RAG_INDEX_PATH": empty, "TOOL_LOG_PATH": empty,
         "RAG_MIN_SCORE": empty, "DUP_HIGH": empty, "DUP_MEDIUM": empty,
     }
     for key, value in settings.items():
@@ -355,33 +358,35 @@ def test_context_helpers_agree_on_defaults(app, tmp_path, monkeypatch, empty):
     app.config.update(settings, DATABASE=empty)
 
     for ctx in (context_from_app(app), context_from_env()):
-        assert Path(ctx.db_path) == tmp_path / "instance" / "board.db"
-        assert Path(ctx.index_path) == tmp_path / "data" / "chroma"
+        assert ctx.db_path == db.DEFAULT_DATABASE_URL
+        assert ctx.index_path == ctx.db_path
         assert Path(ctx.tool_log_path) == tmp_path / "data" / "logs" / "tool_calls.jsonl"
         assert (ctx.min_score, ctx.dup_high, ctx.dup_medium) == (0.67, 0.85, 0.70)
-    assert not (tmp_path / "instance").exists()
     assert not (tmp_path / "data").exists()
 
 
 def test_context_helpers_resolve_overrides_and_use_late_ai_bindings(app, tmp_path, monkeypatch):
     monkeypatch.setattr(db, "REPO_ROOT", tmp_path)
+    index_url = "postgresql://board:board@localhost/index"
     settings = {
-        "RAG_INDEX_PATH": "custom/chroma", "TOOL_LOG_PATH": "custom/logs/calls.jsonl",
+        "RAG_INDEX_PATH": index_url, "TOOL_LOG_PATH": "custom/logs/calls.jsonl",
         "RAG_MIN_SCORE": "0.6", "DUP_HIGH": "0.9", "DUP_MEDIUM": "0.8",
     }
     for key, value in settings.items():
         monkeypatch.setenv(key, value)
-    monkeypatch.setenv("DATABASE_PATH", "custom/board.db")
-    app.config.update(settings, DATABASE="custom/board.db")
+    url = "postgresql://board:board@localhost/custom"
+    monkeypatch.setenv("DATABASE_URL", url)
+    app.config.update(settings, DATABASE=url)
     contexts = (context_from_app(app), context_from_env())
+    assert contexts[0].index_path == index_url
+    assert contexts[1].index_path == url
 
     fake_embed = Mock(return_value=[[1.0]])
     fake_generate = Mock(return_value="가짜 답변")
     monkeypatch.setattr(embeddings, "embed_texts", fake_embed)
     monkeypatch.setattr(llm, "generate", fake_generate)
     for ctx in contexts:
-        assert Path(ctx.db_path) == tmp_path / "custom" / "board.db"
-        assert Path(ctx.index_path) == tmp_path / "custom" / "chroma"
+        assert ctx.db_path == url
         assert Path(ctx.tool_log_path) == tmp_path / "custom" / "logs" / "calls.jsonl"
         assert (ctx.min_score, ctx.dup_high, ctx.dup_medium) == (0.6, 0.9, 0.8)
         assert ctx.embed(["질문"], "query") == [[1.0]]

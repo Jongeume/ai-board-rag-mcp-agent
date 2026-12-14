@@ -6,7 +6,7 @@ import pytest
 from app import create_app, db, llm
 from app.rag import embeddings, store
 from app.rag.ask import INSUFFICIENT_ANSWER, answer_question
-from tests.fakes import SAMPLE_POSTS, fake_embed, make_index
+from tests.fakes import SAMPLE_POSTS, fake_embed, make_index, seed_sample_posts
 
 
 ASK_URL = "/api/rag/ask"
@@ -24,7 +24,7 @@ def test_answer_uses_search_hits_as_evidence(tmp_path, monkeypatch):
     monkeypatch.setattr(store, "search", search)
     embed = Mock(return_value=[[1.0, 0.0]])
     generate = Mock(return_value="답변에 지어낸 출처가 있습니다. (글 #999)")
-    path = tmp_path / "chroma"
+    path = tmp_path / "index"
 
     result = answer_question(QUESTION, path, embed, generate, k=3)
 
@@ -57,7 +57,7 @@ def test_no_hit_at_threshold_skips_generation(tmp_path, monkeypatch, score):
     monkeypatch.setattr(store, "search", Mock(return_value=hits))
     generate = Mock()
 
-    result = answer_question(QUESTION, tmp_path / "chroma", fake_embed, generate)
+    result = answer_question(QUESTION, tmp_path / "index", fake_embed, generate)
 
     generate.assert_not_called()
     assert INSUFFICIENT_ANSWER == NO_EVIDENCE
@@ -74,7 +74,7 @@ def test_context_limit_preserves_ranked_prefix_and_sources(tmp_path, monkeypatch
     monkeypatch.setattr(store, "search", Mock(return_value=hits))
     generate = Mock(return_value="근거가 부족합니다. 글에 답이 없습니다.")
 
-    result = answer_question(QUESTION, tmp_path / "chroma", fake_embed, generate)
+    result = answer_question(QUESTION, tmp_path / "index", fake_embed, generate)
 
     assert generate.call_count == 1
     prompt = generate.call_args.args[0]
@@ -98,10 +98,18 @@ def test_single_hit_larger_than_context_skips_generation(tmp_path, monkeypatch):
     monkeypatch.setattr(store, "search", Mock(return_value=[hit]))
     generate = Mock()
 
-    result = answer_question(QUESTION, tmp_path / "chroma", fake_embed, generate)
+    result = answer_question(QUESTION, tmp_path / "index", fake_embed, generate)
 
     generate.assert_not_called()
     assert result == {"answer": NO_EVIDENCE, "sources": [], "insufficient": True}
+
+
+@pytest.fixture
+def indexed_url(app):
+    seed_sample_posts(app.config["DATABASE"])
+    url = app.config["RAG_INDEX_PATH"]
+    make_index(SAMPLE_POSTS, url)
+    return url
 
 
 @pytest.fixture
@@ -113,10 +121,8 @@ def generate_reply(monkeypatch):
 
 
 @pytest.mark.integration
-def test_api_returns_answer_and_exact_sources(app, client, generate_reply):
-    path = app.config["RAG_INDEX_PATH"]
-    make_index(SAMPLE_POSTS, path)
-    hit, = store.search(path, fake_embed([QUESTION], "query")[0], k=1)
+def test_api_returns_answer_and_exact_sources(indexed_url, client, generate_reply):
+    hit, = store.search(indexed_url, fake_embed([QUESTION], "query")[0], k=1)
 
     response = client.post(ASK_URL, json={"question": QUESTION, "k": 1})
 
@@ -132,9 +138,7 @@ def test_api_returns_answer_and_exact_sources(app, client, generate_reply):
 
 
 @pytest.mark.integration
-def test_api_unrelated_question_skips_generation(app, client, generate_reply):
-    make_index(SAMPLE_POSTS, app.config["RAG_INDEX_PATH"])
-
+def test_api_unrelated_question_skips_generation(indexed_url, client, generate_reply):
     response = client.post(ASK_URL, json={"question": "오늘 점심 메뉴"})
 
     assert response.status_code == 200
@@ -178,7 +182,8 @@ def test_api_rejects_non_json_body(client, content_type):
 
 
 @pytest.mark.integration
-def test_api_missing_index(app, client, generate_reply):
+def test_api_missing_index(app, client, generate_reply, tmp_path, monkeypatch):
+    monkeypatch.setitem(app.config, "RAG_INDEX_PATH", str(tmp_path / "missing"))
     response = client.post(ASK_URL, json={"question": QUESTION})
 
     assert response.status_code == 503
@@ -188,8 +193,7 @@ def test_api_missing_index(app, client, generate_reply):
 
 
 @pytest.mark.integration
-def test_api_index_dimension_mismatch(app, client, monkeypatch, generate_reply):
-    make_index(SAMPLE_POSTS, app.config["RAG_INDEX_PATH"])
+def test_api_index_dimension_mismatch(indexed_url, client, monkeypatch, generate_reply):
     monkeypatch.setattr(embeddings, "embed_texts", Mock(return_value=[[1.0]]))
 
     response = client.post(ASK_URL, json={"question": QUESTION})
@@ -203,8 +207,7 @@ def test_api_index_dimension_mismatch(app, client, monkeypatch, generate_reply):
 
 @pytest.mark.integration
 @pytest.mark.parametrize(("module", "name"), [(embeddings, "embed_texts"), (llm, "generate")])
-def test_api_llm_error(app, client, monkeypatch, generate_reply, module, name):
-    make_index(SAMPLE_POSTS, app.config["RAG_INDEX_PATH"])
+def test_api_llm_error(indexed_url, client, monkeypatch, generate_reply, module, name):
     message = "Gemini 응답이 30초 안에 오지 않았습니다"
     monkeypatch.setattr(module, name, Mock(side_effect=llm.LLMError(message)))
 
@@ -218,12 +221,12 @@ def test_api_llm_error(app, client, monkeypatch, generate_reply, module, name):
 @pytest.mark.parametrize(
     ("min_score", "insufficient"), [("1", True), ("bad", False), ("nan", False)]
 )
-def test_api_applies_configured_threshold(db_path, tmp_path, monkeypatch, generate_reply, min_score, insufficient):
+def test_api_applies_configured_threshold(pg_url, monkeypatch, generate_reply, min_score, insufficient):
     monkeypatch.setattr("app.load_dotenv", lambda: None)
     monkeypatch.setenv("RAG_MIN_SCORE", min_score)
-    path = tmp_path / "chroma"
-    app = create_app({"DATABASE": str(db_path), "RAG_INDEX_PATH": str(path), "TESTING": True})
-    make_index(SAMPLE_POSTS, path)
+    app = create_app({"DATABASE": pg_url, "TESTING": True})
+    seed_sample_posts(pg_url)
+    make_index(SAMPLE_POSTS, pg_url)
 
     response = app.test_client().post(ASK_URL, json={"question": QUESTION})
 
@@ -237,15 +240,15 @@ def test_api_applies_configured_threshold(db_path, tmp_path, monkeypatch, genera
 
 
 @pytest.mark.integration
-def test_app_settings_defaults_and_relative_paths(db_path, tmp_path, monkeypatch):
+def test_app_settings_defaults_and_relative_paths(pg_url, tmp_path, monkeypatch):
     monkeypatch.setattr("app.load_dotenv", lambda: None)
     monkeypatch.setattr(db, "REPO_ROOT", tmp_path)
-    monkeypatch.setenv("RAG_INDEX_PATH", " ")
+    monkeypatch.setenv("RAG_INDEX_PATH", "ignored/index")
     monkeypatch.setenv("AGENT_LOG_PATH", "custom/agent.jsonl")
     monkeypatch.setenv("GEMINI_EMBED_MODEL", " ")
-    app = create_app({"DATABASE": str(db_path), "TESTING": True})
+    app = create_app({"DATABASE": pg_url, "TESTING": True})
 
-    assert app.config["RAG_INDEX_PATH"] == str(tmp_path / "data" / "chroma")
+    assert app.config["RAG_INDEX_PATH"] == app.config["DATABASE"] == pg_url
     assert app.config["TOOL_LOG_PATH"] == str(tmp_path / "data" / "logs" / "tool_calls.jsonl")
     assert app.config["AGENT_LOG_PATH"] == str(tmp_path / "custom" / "agent.jsonl")
     assert app.config["GEMINI_EMBED_MODEL"] == "gemini-embedding-001"

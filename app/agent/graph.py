@@ -23,6 +23,9 @@ from app.rag import ask, store
 
 logger = logging.getLogger(__name__)
 TOOL_LIMIT = 3
+# Tool 입력 모델은 1~2단으로 평평하다. 32단이면 충분하고 플랫폼별 재귀 한도보다
+# 훨씬 낮아 json.dumps가 재귀 한도에 닿기 전에 같은 기준으로 거부할 수 있다.
+MAX_TOOL_ARG_DEPTH = 32
 
 
 class _GraphState(AgentState, total=False):
@@ -69,6 +72,24 @@ def _slot_notice(slots, failures, remaining):
     ]))
 
 
+def _arg_depth(value: object, limit: int) -> int:
+    max_depth = 0
+    stack = [(value, 1)]
+    while stack:
+        item, depth = stack.pop()
+        if isinstance(item, dict):
+            children = item.values()
+        elif isinstance(item, (list, tuple, set, frozenset)):
+            children = item
+        else:
+            continue
+        if depth > limit:
+            return limit + 1
+        max_depth = max(max_depth, depth)
+        stack.extend((child, depth + 1) for child in children)
+    return max_depth
+
+
 def _valid_calls(response):
     failures = []
     for invalid in response.invalid_tool_calls:
@@ -78,6 +99,11 @@ def _valid_calls(response):
 
     calls = []
     for call in response.tool_calls:
+        if _arg_depth(call["args"], MAX_TOOL_ARG_DEPTH) > MAX_TOOL_ARG_DEPTH:
+            failures.append(
+                f"tool 선택 LLM 실패 ({call['name']}): 인자 중첩이 {MAX_TOOL_ARG_DEPTH}단을 넘습니다"
+            )
+            continue
         try:
             json.dumps(call["args"], sort_keys=True, ensure_ascii=False, allow_nan=False)
         except (TypeError, ValueError, RecursionError):

@@ -1,3 +1,4 @@
+import hashlib
 import math
 from contextlib import closing
 from typing import Iterator
@@ -118,6 +119,21 @@ def fake_embed(texts: list[str], task: str) -> list[list[float]]:
         if not any(vector):
             vector[-1] = 1.0
         norm = math.hypot(*vector)
+        padding = [0.0] * (store.EMBED_DIM - len(vector))
+        vectors.append([value / norm for value in vector] + padding)
+    return vectors
+
+
+def hash_embed(texts: list[str], task: str) -> list[list[float]]:
+    vectors = []
+    for text in texts:
+        vector = [0.0] * store.EMBED_DIM
+        for start in range(max(1, len(text) - 1)):
+            bigram = text[start:start + 2].encode("utf-8")
+            digest = hashlib.blake2b(bigram, digest_size=8).digest()
+            bucket = int.from_bytes(digest, "big") % store.EMBED_DIM
+            vector[bucket] += 1.0
+        norm = math.hypot(*vector)
         vectors.append([value / norm for value in vector])
     return vectors
 
@@ -133,11 +149,9 @@ def make_index(posts, path) -> dict:
     return store.build_index(posts, fake_embed, path)
 
 
-def seed_sample_posts(db_path):
-    with closing(db.connect(db_path)) as conn, conn:
-        conn.execute("BEGIN IMMEDIATE")
-        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'posts'").fetchone():
-            db.init_db(db_path, conn)
+def seed_sample_posts(url: str) -> None:
+    with closing(db.connect(url)) as conn, conn.transaction():
+        db.ensure_schema(conn)
         for post in SAMPLE_POSTS:
             post_id = repo.create_post(
                 conn, post["title"], post["body"], post["author"], post["tags"], post["created_at"], commit=False

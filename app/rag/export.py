@@ -9,12 +9,9 @@ from app.repo import list_posts_full
 
 
 def export_chunks(
-    db_path: str, out_path: str, size: int = 500, overlap: int = 100
+    url: str, out_path: str, size: int = 500, overlap: int = 100
 ) -> tuple[int, int]:
-    if not Path(db_path).exists():
-        raise FileNotFoundError(f"DB 파일이 없습니다: {db_path}")
-
-    with closing(connect(db_path)) as conn:
+    with closing(connect(url)) as conn:
         posts = list_posts_full(conn)
     chunks = build_chunks(posts, size, overlap)
 

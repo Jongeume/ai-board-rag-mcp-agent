@@ -4,7 +4,7 @@ from contextlib import closing
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
-from app.db import connect, init_db
+from app.db import connect, has_posts_table, init_db, lock_schema
 from app.repo import create_post, add_comment
 
 
@@ -58,18 +58,14 @@ def load_seed_file(seed_path: str) -> list[dict]:
     return posts
 
 
-def seed_database(db_path: str, seed_path: str, today: date, reset: bool = False) -> int:
+def seed_database(url: str, seed_path: str, today: date, reset: bool = False) -> int:
     posts = load_seed_file(seed_path)
-    with closing(connect(db_path)) as conn, conn:
-        # Lock writers before checking for existing posts and include DDL in the transaction.
-        conn.execute("BEGIN IMMEDIATE")
-        has_posts_table = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'posts'"
-        ).fetchone()
-        if not reset and has_posts_table and conn.execute("SELECT 1 FROM posts LIMIT 1").fetchone():
+    with closing(connect(url)) as conn, conn.transaction():
+        lock_schema(conn)
+        if not reset and has_posts_table(conn) and conn.execute("SELECT 1 FROM posts LIMIT 1").fetchone():
             raise SeedError("이미 게시글이 있습니다. 지우고 다시 넣으려면 --reset 을 붙이세요")
 
-        init_db(db_path, conn)
+        init_db(url, conn)
         for post in posts:
             post_date = today - timedelta(days=post["days_ago"])
             created_at = datetime.combine(post_date, time.fromisoformat(post["time"]))

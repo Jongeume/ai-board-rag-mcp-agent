@@ -6,14 +6,13 @@ from flask import Flask, request
 from werkzeug.exceptions import HTTPException, InternalServerError
 
 from .ai_api import ai_api as ai_blueprint
-from .db import REPO_ROOT, close_db, connect, default_db_path, init_db, resolve_repo_path
+from .db import REPO_ROOT, close_db, connect, default_database_url, ensure_schema, resolve_repo_path
 from .posts import posts as posts_blueprint
 from .rag.ask import MIN_SCORE
 from .rag.embeddings import DEFAULT_EMBED_MODEL
 
 
 _AI_PATH_DEFAULTS = {
-    "RAG_INDEX_PATH": "data/chroma",
     "TOOL_LOG_PATH": "data/logs/tool_calls.jsonl",
     "AGENT_LOG_PATH": "data/logs/agent_runs.jsonl",
 }
@@ -40,22 +39,16 @@ def _is_api_path(path: str) -> bool:
 def create_app(config: dict | None = None) -> Flask:
     load_dotenv()
     app = Flask(__name__, static_folder=str(REPO_ROOT / "static"), static_url_path="/static")
-    app.config.from_mapping(DATABASE=default_db_path())
+    app.config.from_mapping(DATABASE=default_database_url())
     app.config.from_mapping({key: os.getenv(key, "").strip() or default for key, default in _AI_DEFAULTS.items()})
     if config is not None:
         app.config.update(config)
+    app.config.setdefault("RAG_INDEX_PATH", app.config["DATABASE"])
     for key in _AI_PATH_DEFAULTS:
         app.config[key] = resolve_repo_path(str(app.config[key]))
 
-    db_path = app.config["DATABASE"]
-    with closing(connect(db_path)) as conn, conn:
-        # Keep concurrent app starts from resetting each other's database.
-        conn.execute("BEGIN IMMEDIATE")
-        posts = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'posts'"
-        ).fetchone()
-        if posts is None:
-            init_db(db_path, conn)
+    with closing(connect(app.config["DATABASE"])) as conn, conn.transaction():
+        ensure_schema(conn)
 
     app.teardown_appcontext(close_db)
     app.register_blueprint(posts_blueprint)

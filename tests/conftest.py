@@ -1,4 +1,11 @@
+import os
+from contextlib import closing
+from urllib.parse import parse_qsl, urlencode, urlsplit
+from uuid import uuid4
+
+import psycopg
 import pytest
+from psycopg import sql
 
 from app import create_app, llm
 from app.agent import chat_model
@@ -15,7 +22,6 @@ def _no_real_gemini(monkeypatch):
         "DUP_HIGH",
         "DUP_MEDIUM",
         "GEMINI_EMBED_MODEL",
-        "RAG_INDEX_PATH",
         "TOOL_LOG_PATH",
         "AGENT_LOG_PATH",
     ):
@@ -41,19 +47,68 @@ def allow_chat_model_factory(monkeypatch, _no_real_gemini):
     monkeypatch.setattr(chat_model, "make_chat_model", _no_real_gemini)
 
 
-@pytest.fixture
-def db_path(tmp_path):
-    path = tmp_path / "test.db"
-    init_db(str(path))
-    return path
+@pytest.fixture(scope="session")
+def pg_server():
+    default = "postgresql://board:board@localhost:5432/board_test"
+    url = os.getenv("TEST_DATABASE_URL", "").strip() or default
+    try:
+        try:
+            conn = psycopg.connect(url, autocommit=True, connect_timeout=5)
+        except psycopg.OperationalError:
+            # libpq may omit SQLSTATE when the requested database does not exist.
+            # Check the catalog through the maintenance database before creating it.
+            dbname = psycopg.conninfo.conninfo_to_dict(url).get("dbname", "board_test")
+            with psycopg.connect(url, dbname="postgres", autocommit=True, connect_timeout=5) as maintenance:
+                if not maintenance.execute("SELECT 1 FROM pg_database WHERE datname = %s", (dbname,)).fetchone():
+                    try:
+                        maintenance.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(dbname)))
+                    except psycopg.errors.DuplicateDatabase:
+                        pass
+            conn = psycopg.connect(url, autocommit=True, connect_timeout=5)
+        with conn:
+            conn.execute("CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public")
+    except psycopg.Error as error:
+        pytest.fail(f"PostgreSQL 에 연결할 수 없습니다: {error} docker 로 띄우세요 (README)")
+    return url
 
 
 @pytest.fixture
-def app(db_path, tmp_path):
+def empty_pg_url(pg_server):
+    schema = f"t_{uuid4().hex[:12]}"
+    identifier = sql.Identifier(schema)
+    parts = urlsplit(pg_server)
+    options = dict(parse_qsl(parts.query, keep_blank_values=True))
+    options["options"] = f"{options.get('options', '')} -csearch_path={schema},public".strip()
+    query = urlencode(options, safe=",")
+    url = f"postgresql://{parts.netloc}{parts.path}?{query}"
+
+    with closing(psycopg.connect(pg_server, autocommit=True, connect_timeout=5)) as conn:
+        conn.execute(sql.SQL("CREATE SCHEMA {}").format(identifier))
+        try:
+            yield url
+        finally:
+            conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(identifier))
+
+
+@pytest.fixture
+def pg_url(empty_pg_url):
+    init_db(empty_pg_url)
+    return empty_pg_url
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(items):
+    for item in items:
+        if "pg_server" in getattr(item, "fixturenames", ()) and item.get_closest_marker("integration") is None:
+            item.add_marker(pytest.mark.integration)
+
+
+@pytest.fixture
+def app(pg_url, tmp_path):
     return create_app({
-        "DATABASE": str(db_path),
+        "DATABASE": pg_url,
         "TESTING": True,
-        "RAG_INDEX_PATH": str(tmp_path / "chroma"),
+        "RAG_INDEX_PATH": pg_url,
         "TOOL_LOG_PATH": str(tmp_path / "tool_calls.jsonl"),
         "AGENT_LOG_PATH": str(tmp_path / "agent_runs.jsonl"),
     })

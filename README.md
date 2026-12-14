@@ -1,31 +1,47 @@
 # week16 · AI 게시판 도우미
 
-크래프톤 정글 16주차 과제. 게시글과 댓글을 SQLite에 저장하고, 게시판을 근거로 질문에 답하거나 새 글 초안을 점검한다. Flask, HTML/CSS/JavaScript, Chroma, Gemini, FastMCP, LangGraph를 사용한다.
+크래프톤 정글 16주차 과제. 게시글과 댓글을 PostgreSQL에 저장하고, 게시판을 근거로 질문에 답하거나 새 글 초안을 점검한다. Flask, HTML/CSS/JavaScript, PostgreSQL + pgvector, Gemini, FastMCP, LangGraph를 사용한다.
 
 ## 실행
 
-저장소 루트에서 Python 3.13으로 실행한다. `.env.example`을 `.env`로 복사한 뒤 `GEMINI_API_KEY`를 설정한다.
+저장소 루트에서 Docker로 PostgreSQL과 pgvector를 실행한다.
+
+```powershell
+docker run -d --name board-pg -e POSTGRES_USER=board -e POSTGRES_PASSWORD=board -e POSTGRES_DB=board -p 5432:5432 pgvector/pgvector:0.8.1-pg17
+```
+
+`.env.example`을 `.env`로 복사한 뒤 `DATABASE_URL=postgresql://board:board@localhost:5432/board`와 `GEMINI_API_KEY`를 설정한다. Python 3.13으로 의존성을 설치하고 샘플 데이터, 검색 색인, 웹 서버를 순서대로 준비한다. `--reset`은 기존 글과 댓글을 삭제한다.
 
 ```powershell
 python -m venv .venv
 .venv/Scripts/python -m pip install -r requirements.txt
-.venv/Scripts/python scripts/seed.py
+.venv/Scripts/python scripts/seed.py --reset
 .venv/Scripts/python scripts/build_index.py
 .venv/Scripts/python run.py
 ```
 
-기본 주소는 `http://127.0.0.1:5000`이다. seed가 들어 있는 DB를 초기화하려면 `scripts/seed.py --reset`을 실행한다. 직접 작성한 글과 댓글도 삭제된다. 글이나 댓글을 추가한 뒤 검색에 반영하려면 색인을 다시 만든다.
+기본 주소는 `http://127.0.0.1:5000`이다. 글이나 댓글을 추가한 뒤 검색에 반영하려면 색인을 다시 만든다.
 
 | 환경 변수 | 기본값과 용도 |
 | --- | --- |
 | `GEMINI_API_KEY` | 요약, 임베딩, 답변 생성, Agent의 LLM 단계에 사용 |
 | `GEMINI_MODEL` | `gemini-3.1-flash-lite`, 요약 및 답변 모델 |
 | `GEMINI_EMBED_MODEL` | `gemini-embedding-001`, 색인과 질의 임베딩 모델 |
-| `DATABASE_PATH` | `instance/board.db`, SQLite 파일 |
-| `RAG_INDEX_PATH` | `data/chroma`, Chroma 색인 경로 |
+| `DATABASE_URL` | `postgresql://board:board@localhost:5432/board`, 게시판과 검색 색인 DB |
 | `RAG_MIN_SCORE` | `0.67`, RAG 근거와 초안 관련 글의 최소 점수 |
 | `DUP_HIGH` / `DUP_MEDIUM` | `0.85` / `0.70`, 초안 중복 수준 문턱 |
 | `TOOL_LOG_PATH` / `AGENT_LOG_PATH` | `data/logs/tool_calls.jsonl` / `data/logs/agent_runs.jsonl` |
+
+DB 없이 빠른 테스트를 실행하거나, 같은 Docker 컨테이너를 띄운 상태에서 전체 테스트를 실행한다.
+
+```powershell
+.venv/Scripts/python -m pytest -m "not integration"
+.venv/Scripts/python -m pytest
+```
+
+전체 테스트는 `TEST_DATABASE_URL`의 기본값인 `postgresql://board:board@localhost:5432/board_test`를 사용한다. `board_test`가 없으면 첫 실행 때 자동 생성한다. 연결 주소를 바꾸려면 pytest 실행 전에 셸에서 `TEST_DATABASE_URL`을 설정한다. Ruff를 로컬에서 쓰려면 `.venv/Scripts/python -m pip install ruff==0.17.7`로 CI와 같은 버전을 설치한다.
+
+dev 대상 PR 에 `full-checks` 라벨을 붙이면 전체 테스트 job 이 돈다 (main 대상 PR 은 항상).
 
 ## 화면과 API
 
@@ -48,11 +64,11 @@ python -m venv .venv
 
 `/api/agent/run`의 `post_id` 필드는 누락 또는 `null`이거나 1 이상 9223372036854775807 이하의 정수여야 한다 (아니면 400). 초안 점검(`mode: "check"`)이 아니고 필드 값이 없으면 요청 본문의 `#N`·`N번 글`·`N번 게시글`·`제N번 글`에서 첫 유효한 글 번호를 쓰고, `#0`이나 범위 밖 큰 수는 건너뛴다 (예: `#0 #5` → 5). 유효한 번호가 없으면 글 번호 없이 Agent에 넘기고, 요청 유형과 대상 번호는 분류 단계가 정한다 (400 아님). 초안은 제목 200자, 본문 5,000자, 태그 20개와 태그당 50자까지 받는다.
 
-SQLite의 `posts`와 `comments`는 글 ID로 연결된다. `post_tags`가 `posts`와 `tags`의 다대다 관계를 기록한다. `seed/posts.json`의 글과 댓글은 로컬 DB 초기 데이터로 사용된다.
+PostgreSQL의 `posts`와 `comments`는 글 ID로 연결된다. `post_tags`가 `posts`와 `tags`의 다대다 관계를 기록한다. `seed/posts.json`의 글과 댓글은 로컬 DB 초기 데이터로 사용된다.
 
 ## RAG, MCP, Agent
 
-- **RAG**는 제목·본문·태그·댓글을 검색 문서로 만든다. Chroma에서 질문과 chunk의 코사인 유사도를 비교하고 글마다 가장 높은 점수의 chunk를 고른다. 문턱 이상 근거를 context에 담고 Gemini 답변과 출처 ID·제목을 표시한다. 근거가 없으면 근거 부족 문구를 반환한다.
+- **RAG**는 제목·본문·태그·댓글을 검색 문서로 만든다. pgvector(HNSW)로 질문과 chunk의 코사인 유사도를 비교하고 글마다 가장 높은 점수의 chunk를 고른다. 문턱 이상 근거를 context에 담고 Gemini 답변과 출처 ID·제목을 표시한다. 근거가 없으면 근거 부족 문구를 반환한다.
 - **MCP**는 `search_posts`(키워드·태그·기간 검색), `get_post`(본문·댓글 조회), `summarize_thread`(댓글 흐름 요약), `suggest_tags`(기존 태그 추천), `detect_duplicate`(초안 유사도)를 제공한다. 레지스트리가 입력을 검증하고, 호출의 성공 여부와 실패 시 오류 코드를 로그로 남긴다.
 - **Agent**는 게시판 질문, 중복 확인, 글쓰기 보조, 댓글 요약 요청을 분류한다. LLM의 도구 선택과 그 호출 실행을 한 번의 반복으로 세며 최대 8회 반복한다. 도구 결과를 확인한 뒤 출력 칸이 비어 있으면 LLM에 알려 다시 도구를 고르게 한다. LLM의 선택이 실패하고 도구 호출 시도가 0회면 유형별 기본 도구를 한 번 부른다(`rag_qa`는 `rag_ask` 실패 시 `search_posts`까지). 이 호출의 출처는 `fallback`으로 표시한다. 같은 도구와 인자의 재호출을 막고 도구별 실행을 최대 3회로 제한한다. 채우지 못한 칸은 ‘확인하지 못함’으로 보고한다. 초안 점검은 중복 가능성, 관련 글, 새 글 또는 기존 글 댓글 제안, 개선 제목, 태그를 반환한다. 중복 점검 결과가 없으면 중복 판단과 제안 값은 `null`이다.
 
