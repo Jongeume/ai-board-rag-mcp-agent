@@ -7,7 +7,7 @@ from app import db, repo
 from app.rag import store
 from app.rag.documents import build_chunks
 from scripts import build_index as build_index_script
-from tests.fakes import SAMPLE_POSTS, fake_embed, make_index, seed_sample_posts
+from tests.fakes import SAMPLE_POSTS, drain, fake_embed, make_index, seed_sample_posts
 
 
 MISSING_MESSAGE = "검색 색인이 없습니다. scripts/build_index.py 를 먼저 실행하세요"
@@ -197,14 +197,18 @@ def test_search_empty_index_after_removing_chunks(sample_url):
 
 
 def test_script_builds_index_from_db(sample_url, capsys):
-    assert build_index_script.main(["--db", sample_url], embed=fake_embed) == 0
+    assert build_index_script.main(["--db", sample_url]) == 0
 
     expected_chunks = len(build_chunks(SAMPLE_POSTS))
     stdout = capsys.readouterr().out
     assert f"게시글 {len(SAMPLE_POSTS)}개" in stdout
-    assert f"chunk {expected_chunks}개" in stdout
-    assert "gemini-embedding-001" in stdout
-    assert len(_stored_chunks(sample_url)) == expected_chunks
+    assert "scripts/worker.py 로 처리하세요" in stdout
+    assert drain(sample_url) == len(SAMPLE_POSTS)
+    chunks = _stored_chunks(sample_url)
+    assert len(chunks) == expected_chunks
+    assert {chunk["embed_model"] for chunk in chunks} == {"gemini-embedding-001"}
+    query = fake_embed(["문맥 교환 비용"], "query")[0]
+    assert store.search(sample_url, query)[0]["post_id"] == SAMPLE_POSTS[0]["id"]
     with closing(db.connect(sample_url)) as conn:
         stored = repo.list_posts_full(conn)
     expected = [dict(post, tags=sorted(post["tags"])) for post in SAMPLE_POSTS]
@@ -216,7 +220,7 @@ def test_script_reports_unreachable_db(sample_url, capsys):
     before = _stored_chunks(sample_url)
     url = "postgresql://board:board@127.0.0.1:1/x"
 
-    assert build_index_script.main(["--db", url], embed=fake_embed) == 1
+    assert build_index_script.main(["--db", url]) == 1
 
     captured = capsys.readouterr()
     assert len(captured.out.splitlines()) == 1

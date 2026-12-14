@@ -68,16 +68,35 @@ def _replace_chunks(
     # Serialize full rebuilds so concurrent DELETEs each see the preceding rebuild's rows.
     conn.execute("LOCK TABLE chunks IN SHARE ROW EXCLUSIVE MODE")
     conn.execute("DELETE FROM chunks")
-    with conn.cursor() as cursor:
-        cursor.executemany("""
-            INSERT INTO chunks (post_id, chunk_index, text, embedding, embed_model)
-            VALUES (%s, %s, %s, %s, %s)
-        """, ((*row, model) for row in rows))
+    _insert_chunks(conn, rows, model)
     conn.execute("""
         UPDATE posts AS p SET indexed_at = s.updated_at
         FROM unnest(%s::bigint[], %s::timestamptz[]) AS s(id, updated_at)
         WHERE p.id = s.id
     """, (list(updated_at_by_id), list(updated_at_by_id.values())))
+
+
+def _insert_chunks(conn: Connection, rows: list[tuple[int, int, str, Vector]], model: str) -> None:
+    with conn.cursor() as cursor:
+        cursor.executemany("""
+            INSERT INTO chunks (post_id, chunk_index, text, embedding, embed_model)
+            VALUES (%s, %s, %s, %s, %s)
+        """, ((*row, model) for row in rows))
+
+
+def replace_post_chunks(conn: Connection, post_id: int, rows: list[tuple[int, int, str, Vector]], model: str) -> None:
+    conn.execute("DELETE FROM chunks WHERE post_id = %s", (post_id,))
+    _insert_chunks(conn, rows, model)
+
+
+def chunk_rows(chunks: list[dict], vectors: list[list[float]]) -> list[tuple[int, int, str, Vector]]:
+    if len(vectors) != len(chunks) or any(len(vector) != EMBED_DIM for vector in vectors):
+        raise ValueError("색인에 사용할 임베딩 개수 또는 차원이 올바르지 않습니다")
+
+    return [
+        (chunk["metadata"]["post_id"], int(chunk["chunk_id"].rsplit("-", 1)[1]), chunk["text"], Vector(vector))
+        for chunk, vector in zip(chunks, vectors, strict=True)
+    ]
 
 
 def build_index(posts: list[dict], embed, url: str) -> dict:
@@ -89,13 +108,7 @@ def build_index(posts: list[dict], embed, url: str) -> dict:
         ).fetchall()
     updated_at_by_id = {row["id"]: row["updated_at"] for row in snapshot}
     vectors = embed([chunk["text"] for chunk in chunks], "document") if chunks else []
-    if len(vectors) != len(chunks) or any(len(vector) != EMBED_DIM for vector in vectors):
-        raise ValueError("색인에 사용할 임베딩 개수 또는 차원이 올바르지 않습니다")
-
-    rows = [
-        (chunk["metadata"]["post_id"], int(chunk["chunk_id"].rsplit("-", 1)[1]), chunk["text"], Vector(vector))
-        for chunk, vector in zip(chunks, vectors, strict=True)
-    ]
+    rows = chunk_rows(chunks, vectors)
     with closing(db.connect(url)) as conn, conn.transaction():
         _replace_chunks(conn, rows, model, updated_at_by_id)
 

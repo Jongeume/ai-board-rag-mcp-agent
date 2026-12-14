@@ -1,6 +1,5 @@
 import argparse
 import sys
-from contextlib import closing
 from pathlib import Path
 
 import psycopg
@@ -9,15 +8,15 @@ from dotenv import load_dotenv
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app import db, llm, repo
-from app.rag import embeddings, store
+from app import db
+from app.rag import jobs, store
 
 
-def main(argv=None, embed=None) -> int:
+def main(argv=None) -> int:
     sys.stdout.reconfigure(encoding="utf-8")
     load_dotenv()
 
-    parser = argparse.ArgumentParser(description="게시글의 검색 색인을 만듭니다", exit_on_error=False)
+    parser = argparse.ArgumentParser(description="게시글의 검색 색인 작업을 등록합니다", exit_on_error=False)
     parser.add_argument("--db", default=db.default_database_url())
     try:
         args = parser.parse_args(argv)
@@ -27,21 +26,19 @@ def main(argv=None, embed=None) -> int:
         return 2
 
     try:
-        with closing(db.connect(args.db)) as conn:
-            posts = repo.list_posts_full(conn)
         models = store.indexed_models(args.db)
         model = store.current_embed_model()
         if models and models != [model]:
             print(f"임베딩 모델이 바뀌었습니다 ({', '.join(models)} → {model}). 전체 재색인합니다")
-        result = store.build_index(posts, embeddings.embed_texts if embed is None else embed, args.db)
+        with db.connect(args.db) as conn:
+            count = jobs.enqueue_all(conn)
+            total = conn.execute("SELECT count(*) AS count FROM posts").fetchone()["count"]
+            pending = jobs.pending_index_count(conn)
     except psycopg.Error as error:
         print(str(error).partition("\n")[0])
         return 1
-    except (llm.LLMError, OSError, ValueError) as error:
-        print(error)
-        return 1
 
-    print(f"게시글 {result['posts']}개 → chunk {result['chunks']}개 (모델 {result['model']})")
+    print(f"색인 작업 {count}개 등록 (게시글 {total}개, 색인 대기 {pending}개). scripts/worker.py 로 처리하세요")
     return 0
 
 

@@ -10,17 +10,29 @@
 docker run -d --name board-pg -e POSTGRES_USER=board -e POSTGRES_PASSWORD=board -e POSTGRES_DB=board -p 5432:5432 pgvector/pgvector:0.8.1-pg17
 ```
 
-`.env.example`을 `.env`로 복사한 뒤 `DATABASE_URL=postgresql://board:board@localhost:5432/board`와 `GEMINI_API_KEY`를 설정한다. Python 3.13으로 의존성을 설치하고 샘플 데이터, 검색 색인, 웹 서버를 순서대로 준비한다. `--reset`은 기존 글과 댓글을 삭제한다.
+`.env.example`을 `.env`로 복사한 뒤 `DATABASE_URL=postgresql://board:board@localhost:5432/board`와 `GEMINI_API_KEY`를 설정한다. Python 3.13으로 의존성을 설치하고 샘플 데이터를 넣은 뒤 색인 작업을 등록한다. `--reset`은 기존 글과 댓글을 삭제한다.
 
 ```powershell
 python -m venv .venv
 .venv/Scripts/python -m pip install -r requirements.txt
 .venv/Scripts/python scripts/seed.py --reset
 .venv/Scripts/python scripts/build_index.py
+```
+
+별도 터미널에서 워커를 실행한다. 워커는 대기열을 1초마다 확인한다. 지금 처리할 수 있는 작업만 처리하고 종료하려면 `--drain`을 붙인다.
+
+```powershell
+.venv/Scripts/python scripts/worker.py
+```
+
+웹 서버를 실행한다.
+
+```powershell
 .venv/Scripts/python run.py
 ```
 
-기본 주소는 `http://127.0.0.1:5000`이다. 글이나 댓글을 추가한 뒤 검색에 반영하려면 색인을 다시 만든다.
+기본 주소는 `http://127.0.0.1:5000`이다. 워커가 실행 중이면 새 글과 댓글이 자동으로 검색에 반영된다.
+‘AI로 점검’의 ‘아직 색인 중인 글 N개’는 색인이 없거나 최근 변경이 색인에 아직 반영되지 않은 글의 수다.
 
 | 환경 변수 | 기본값과 용도 |
 | --- | --- |
