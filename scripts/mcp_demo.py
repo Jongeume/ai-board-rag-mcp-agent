@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 async def demo() -> None:
     env_names = (
-        "DATABASE_PATH",
+        "DATABASE_URL",
         "RAG_INDEX_PATH",
         "TOOL_LOG_PATH",
         "GEMINI_API_KEY",

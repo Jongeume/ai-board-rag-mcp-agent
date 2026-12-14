@@ -27,7 +27,7 @@ def indexed_ctx(ctx):
 
 
 @pytest.fixture
-def posts(db_path):
+def posts(pg_url):
     records = [
         ("Next day", "RAG", ["AI"], "2026-12-13T00:00:00"),
         ("Rag notes", "제목에만 키워드", ["AI"], "2026-12-12T09:30:00"),
@@ -35,7 +35,7 @@ def posts(db_path):
         ("Old notes", "RAG", ["AI"], "2026-12-09T23:59:59"),
         ("중간 날짜", "다른 주제", ["AI"], "2026-12-11T18:00:00"),
     ]
-    with closing(db.connect(str(db_path))) as conn:
+    with closing(db.connect(pg_url)) as conn:
         results = []
         for title, body, tags, created_at in records:
             post_id = repo.create_post(conn, title, body, "작성자", tags, created_at)
@@ -334,7 +334,7 @@ def test_list_tools_exposes_model_schemas():
 def test_context_helpers_agree_on_defaults(app, tmp_path, monkeypatch, empty):
     monkeypatch.setattr(db, "REPO_ROOT", tmp_path)
     settings = {
-        "DATABASE_PATH": empty, "RAG_INDEX_PATH": empty, "TOOL_LOG_PATH": empty,
+        "DATABASE_URL": empty, "RAG_INDEX_PATH": empty, "TOOL_LOG_PATH": empty,
         "RAG_MIN_SCORE": empty, "DUP_HIGH": empty, "DUP_MEDIUM": empty,
     }
     for key, value in settings.items():
@@ -342,11 +342,10 @@ def test_context_helpers_agree_on_defaults(app, tmp_path, monkeypatch, empty):
     app.config.update(settings, DATABASE=empty)
 
     for ctx in (context_from_app(app), context_from_env()):
-        assert Path(ctx.db_path) == tmp_path / "instance" / "board.db"
+        assert ctx.db_path == db.DEFAULT_DATABASE_URL
         assert Path(ctx.index_path) == tmp_path / "data" / "chroma"
         assert Path(ctx.tool_log_path) == tmp_path / "data" / "logs" / "tool_calls.jsonl"
         assert (ctx.min_score, ctx.dup_high, ctx.dup_medium) == (0.67, 0.85, 0.70)
-    assert not (tmp_path / "instance").exists()
     assert not (tmp_path / "data").exists()
 
 
@@ -358,8 +357,9 @@ def test_context_helpers_resolve_overrides_and_use_late_ai_bindings(app, tmp_pat
     }
     for key, value in settings.items():
         monkeypatch.setenv(key, value)
-    monkeypatch.setenv("DATABASE_PATH", "custom/board.db")
-    app.config.update(settings, DATABASE="custom/board.db")
+    url = "postgresql://board:board@localhost/custom"
+    monkeypatch.setenv("DATABASE_URL", url)
+    app.config.update(settings, DATABASE=url)
     contexts = (context_from_app(app), context_from_env())
 
     fake_embed = Mock(return_value=[[1.0]])
@@ -367,7 +367,7 @@ def test_context_helpers_resolve_overrides_and_use_late_ai_bindings(app, tmp_pat
     monkeypatch.setattr(embeddings, "embed_texts", fake_embed)
     monkeypatch.setattr(llm, "generate", fake_generate)
     for ctx in contexts:
-        assert Path(ctx.db_path) == tmp_path / "custom" / "board.db"
+        assert ctx.db_path == url
         assert Path(ctx.index_path) == tmp_path / "custom" / "chroma"
         assert Path(ctx.tool_log_path) == tmp_path / "custom" / "logs" / "calls.jsonl"
         assert (ctx.min_score, ctx.dup_high, ctx.dup_medium) == (0.6, 0.9, 0.8)

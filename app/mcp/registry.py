@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class ToolContext:
+    # 임시 : 이름 정리(database_url)는 feat/agent-goal-loop 와 merge 뒤 v2 마무리에서
     db_path: str
     index_path: str | Path
     tool_log_path: str | Path
@@ -69,12 +70,12 @@ def _context_from_settings(settings: Mapping, db_path: str) -> ToolContext:
 
 def context_from_app(app: Flask) -> ToolContext:
     value = str(app.config.get("DATABASE") or "").strip()
-    db_path = db.resolve_repo_path(value) if value else db.default_db_path()
+    db_path = value or db.default_database_url()
     return _context_from_settings(app.config, db_path)
 
 
 def context_from_env() -> ToolContext:
-    return _context_from_settings(os.environ, db.default_db_path())
+    return _context_from_settings(os.environ, db.default_database_url())
 
 
 def list_tools() -> list[dict]:

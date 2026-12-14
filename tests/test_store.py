@@ -171,11 +171,11 @@ def test_search_empty_index(tmp_path):
     assert store.search(path, fake_embed(["문맥"], "query")[0]) == []
 
 
-def test_script_builds_index_from_db(db_path, tmp_path, capsys):
-    seed_sample_posts(db_path)
+def test_script_builds_index_from_db(pg_url, tmp_path, capsys):
+    seed_sample_posts(pg_url)
     out = tmp_path / "chroma"
 
-    assert build_index_script.main(["--db", str(db_path), "--out", str(out)], embed=fake_embed) == 0
+    assert build_index_script.main(["--db", pg_url, "--out", str(out)], embed=fake_embed) == 0
 
     expected_chunks = len(build_chunks(SAMPLE_POSTS))
     stdout = capsys.readouterr().out
@@ -184,45 +184,46 @@ def test_script_builds_index_from_db(db_path, tmp_path, capsys):
     assert "gemini-embedding-001" in stdout
     assert out.is_dir()
     assert store._client(out).get_collection("posts", embedding_function=None).count() == expected_chunks
-    with closing(db.connect(db_path)) as conn:
+    with closing(db.connect(pg_url)) as conn:
         stored = repo.list_posts_full(conn)
     expected = [dict(post, tags=sorted(post["tags"])) for post in SAMPLE_POSTS]
     assert stored == expected
 
 
-def test_script_resolves_relative_out_against_repo_root(db_path, tmp_path, monkeypatch):
+def test_script_resolves_relative_out_against_repo_root(pg_url, tmp_path, monkeypatch):
     cwd = tmp_path / "cwd"
     cwd.mkdir()
     monkeypatch.chdir(cwd)
     monkeypatch.setattr(db, "REPO_ROOT", tmp_path)
 
-    assert build_index_script.main(["--db", str(db_path), "--out", "index/chroma"], embed=fake_embed) == 0
+    assert build_index_script.main(["--db", pg_url, "--out", "index/chroma"], embed=fake_embed) == 0
 
     assert (tmp_path / "index" / "chroma").is_dir()
     assert not (cwd / "index").exists()
 
 
 @pytest.mark.parametrize("configured_out, expected_out", [("custom/chroma", "custom/chroma"), ("  ", "data/chroma")])
-def test_script_uses_index_env_default(db_path, tmp_path, monkeypatch, configured_out, expected_out):
-    seed_sample_posts(db_path)
+def test_script_uses_index_env_default(pg_url, tmp_path, monkeypatch, configured_out, expected_out):
+    seed_sample_posts(pg_url)
     monkeypatch.setattr(build_index_script, "load_dotenv", lambda: None)
     monkeypatch.setattr(db, "REPO_ROOT", tmp_path)
     monkeypatch.setenv("RAG_INDEX_PATH", configured_out)
     monkeypatch.setenv("GEMINI_EMBED_MODEL", "test-model")
     monkeypatch.setattr(embeddings, "embed_texts", fake_embed)
 
-    assert build_index_script.main(["--db", str(db_path)]) == 0
+    assert build_index_script.main(["--db", pg_url]) == 0
 
     collection = store._client(tmp_path / expected_out).get_collection("posts", embedding_function=None)
     assert collection.metadata["embed_model"] == "test-model"
 
 
-def test_script_missing_db_leaves_no_output(tmp_path, capsys):
-    db_path = tmp_path / "missing" / "board.db"
+def test_script_unreachable_db_leaves_no_output(tmp_path, capsys):
+    url = "postgresql://board:board@127.0.0.1:1/x"
     out = tmp_path / "chroma"
 
-    assert build_index_script.main(["--db", str(db_path), "--out", str(out)], embed=fake_embed) == 1
+    assert build_index_script.main(["--db", url, "--out", str(out)], embed=fake_embed) == 1
 
-    assert capsys.readouterr().out.splitlines() == [f"DB 파일이 없습니다: {db_path}"]
-    assert not db_path.parent.exists()
+    captured = capsys.readouterr()
+    assert len(captured.out.splitlines()) == 1
+    assert "Traceback" not in captured.out + captured.err
     assert not out.exists()

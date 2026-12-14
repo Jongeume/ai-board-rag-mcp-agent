@@ -133,11 +133,9 @@ def make_index(posts, path) -> dict:
     return store.build_index(posts, fake_embed, path)
 
 
-def seed_sample_posts(db_path):
-    with closing(db.connect(db_path)) as conn, conn:
-        conn.execute("BEGIN IMMEDIATE")
-        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'posts'").fetchone():
-            db.init_db(db_path, conn)
+def seed_sample_posts(url: str) -> None:
+    with closing(db.connect(url)) as conn, conn.transaction():
+        db.ensure_schema(conn)
         for post in SAMPLE_POSTS:
             post_id = repo.create_post(
                 conn, post["title"], post["body"], post["author"], post["tags"], post["created_at"], commit=False

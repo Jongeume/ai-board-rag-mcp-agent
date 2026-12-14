@@ -218,11 +218,11 @@ def test_api_llm_error(app, client, monkeypatch, generate_reply, module, name):
 @pytest.mark.parametrize(
     ("min_score", "insufficient"), [("1", True), ("bad", False), ("nan", False)]
 )
-def test_api_applies_configured_threshold(db_path, tmp_path, monkeypatch, generate_reply, min_score, insufficient):
+def test_api_applies_configured_threshold(pg_url, tmp_path, monkeypatch, generate_reply, min_score, insufficient):
     monkeypatch.setattr("app.load_dotenv", lambda: None)
     monkeypatch.setenv("RAG_MIN_SCORE", min_score)
     path = tmp_path / "chroma"
-    app = create_app({"DATABASE": str(db_path), "RAG_INDEX_PATH": str(path), "TESTING": True})
+    app = create_app({"DATABASE": pg_url, "RAG_INDEX_PATH": str(path), "TESTING": True})
     make_index(SAMPLE_POSTS, path)
 
     response = app.test_client().post(ASK_URL, json={"question": QUESTION})
@@ -237,13 +237,13 @@ def test_api_applies_configured_threshold(db_path, tmp_path, monkeypatch, genera
 
 
 @pytest.mark.integration
-def test_app_settings_defaults_and_relative_paths(db_path, tmp_path, monkeypatch):
+def test_app_settings_defaults_and_relative_paths(pg_url, tmp_path, monkeypatch):
     monkeypatch.setattr("app.load_dotenv", lambda: None)
     monkeypatch.setattr(db, "REPO_ROOT", tmp_path)
     monkeypatch.setenv("RAG_INDEX_PATH", " ")
     monkeypatch.setenv("AGENT_LOG_PATH", "custom/agent.jsonl")
     monkeypatch.setenv("GEMINI_EMBED_MODEL", " ")
-    app = create_app({"DATABASE": str(db_path), "TESTING": True})
+    app = create_app({"DATABASE": pg_url, "TESTING": True})
 
     assert app.config["RAG_INDEX_PATH"] == str(tmp_path / "data" / "chroma")
     assert app.config["TOOL_LOG_PATH"] == str(tmp_path / "data" / "logs" / "tool_calls.jsonl")

@@ -1,10 +1,10 @@
 import argparse
 import os
-import sqlite3
 import sys
 from contextlib import closing
 from pathlib import Path
 
+import psycopg
 from chromadb.errors import ChromaError
 from dotenv import load_dotenv
 
@@ -20,7 +20,7 @@ def main(argv=None, embed=None) -> int:
     load_dotenv()
 
     parser = argparse.ArgumentParser(description="게시글의 검색 색인을 만듭니다", exit_on_error=False)
-    parser.add_argument("--db", default=db.default_db_path())
+    parser.add_argument("--db", default=db.default_database_url())
     parser.add_argument("--out", default=os.environ.get("RAG_INDEX_PATH", "").strip() or "data/chroma")
     try:
         args = parser.parse_args(argv)
@@ -29,18 +29,16 @@ def main(argv=None, embed=None) -> int:
         print(error)
         return 2
 
-    db_path = db.resolve_repo_path(args.db)
-    if not Path(db_path).is_file():
-        print(f"DB 파일이 없습니다: {db_path}")
-        return 1
-
     try:
-        with closing(db.connect(db_path)) as conn:
+        with closing(db.connect(args.db)) as conn:
             posts = repo.list_posts_full(conn)
         result = store.build_index(
             posts, embeddings.embed_texts if embed is None else embed, db.resolve_repo_path(args.out)
         )
-    except (ChromaError, llm.LLMError, OSError, sqlite3.Error, ValueError) as error:
+    except psycopg.Error as error:
+        print(str(error).partition("\n")[0])
+        return 1
+    except (ChromaError, llm.LLMError, OSError, ValueError) as error:
         print(error)
         return 1
 
