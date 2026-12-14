@@ -2,7 +2,8 @@ name: full-checks
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, dev]
+    types: [opened, synchronize, reopened, labeled]
   push:
     branches: [main]
   workflow_dispatch:
@@ -11,12 +12,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: full-checks-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   full-checks:
     name: full-checks
+    if: github.event_name != 'pull_request' || github.base_ref == 'main' || contains(github.event.pull_request.labels.*.name, 'full-checks')
     runs-on: ubuntu-latest
     services:
       postgres:

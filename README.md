@@ -1,6 +1,6 @@
 # week16 · AI 게시판 도우미
 
-크래프톤 정글 16주차 과제. 게시글과 댓글을 SQLite에 저장하고, 게시판을 근거로 질문에 답하거나 새 글 초안을 점검한다. Flask, HTML/CSS/JavaScript, Chroma, Gemini, FastMCP, LangGraph를 사용한다.
+크래프톤 정글 16주차 과제. 게시글과 댓글을 PostgreSQL에 저장하고, 게시판을 근거로 질문에 답하거나 새 글 초안을 점검한다. Flask, HTML/CSS/JavaScript, PostgreSQL + pgvector, Gemini, FastMCP, LangGraph를 사용한다.
 
 ## 실행
 
@@ -41,6 +41,8 @@ DB 없이 빠른 테스트를 실행하거나, 같은 Docker 컨테이너를 띄
 
 전체 테스트는 `TEST_DATABASE_URL`의 기본값인 `postgresql://board:board@localhost:5432/board_test`를 사용한다. `board_test`가 없으면 첫 실행 때 자동 생성한다. 연결 주소를 바꾸려면 pytest 실행 전에 셸에서 `TEST_DATABASE_URL`을 설정한다. Ruff를 로컬에서 쓰려면 `.venv/Scripts/python -m pip install ruff==0.17.7`로 CI와 같은 버전을 설치한다.
 
+dev 대상 PR 에 `full-checks` 라벨을 붙이면 전체 테스트 job 이 돈다 (main 대상 PR 은 항상).
+
 ## 화면과 API
 
 | 화면 | 기능 |
@@ -62,11 +64,11 @@ DB 없이 빠른 테스트를 실행하거나, 같은 Docker 컨테이너를 띄
 
 `/api/agent/run`의 `post_id` 필드는 누락 또는 `null`이거나 1 이상 9223372036854775807 이하의 정수여야 한다 (아니면 400). 초안 점검(`mode: "check"`)이 아니고 필드 값이 없으면 요청 본문의 `#N`·`N번 글`·`N번 게시글`·`제N번 글`에서 첫 유효한 글 번호를 쓰고, `#0`이나 범위 밖 큰 수는 건너뛴다 (예: `#0 #5` → 5). 유효한 번호가 없으면 글 번호 없이 Agent에 넘기고, 요청 유형과 대상 번호는 분류 단계가 정한다 (400 아님). 초안은 제목 200자, 본문 5,000자, 태그 20개와 태그당 50자까지 받는다.
 
-SQLite의 `posts`와 `comments`는 글 ID로 연결된다. `post_tags`가 `posts`와 `tags`의 다대다 관계를 기록한다. `seed/posts.json`의 글과 댓글은 로컬 DB 초기 데이터로 사용된다.
+PostgreSQL의 `posts`와 `comments`는 글 ID로 연결된다. `post_tags`가 `posts`와 `tags`의 다대다 관계를 기록한다. `seed/posts.json`의 글과 댓글은 로컬 DB 초기 데이터로 사용된다.
 
 ## RAG, MCP, Agent
 
-- **RAG**는 제목·본문·태그·댓글을 검색 문서로 만든다. Chroma에서 질문과 chunk의 코사인 유사도를 비교하고 글마다 가장 높은 점수의 chunk를 고른다. 문턱 이상 근거를 context에 담고 Gemini 답변과 출처 ID·제목을 표시한다. 근거가 없으면 근거 부족 문구를 반환한다.
+- **RAG**는 제목·본문·태그·댓글을 검색 문서로 만든다. pgvector(HNSW)로 질문과 chunk의 코사인 유사도를 비교하고 글마다 가장 높은 점수의 chunk를 고른다. 문턱 이상 근거를 context에 담고 Gemini 답변과 출처 ID·제목을 표시한다. 근거가 없으면 근거 부족 문구를 반환한다.
 - **MCP**는 `search_posts`(키워드·태그·기간 검색), `get_post`(본문·댓글 조회), `summarize_thread`(댓글 흐름 요약), `suggest_tags`(기존 태그 추천), `detect_duplicate`(초안 유사도)를 제공한다. 레지스트리가 입력을 검증하고, 호출의 성공 여부와 실패 시 오류 코드를 로그로 남긴다.
 - **Agent**는 게시판 질문, 중복 확인, 글쓰기 보조, 댓글 요약 요청을 분류한다. 도구를 실행하고 결과를 확인한 뒤 최대 6단계에서 답변을 작성한다. 같은 도구와 인자의 재호출을 막고(필수 도구의 첫 규칙 재시도는 허용) 도구별 실행을 최대 3회로 제한한다. 요청 유형별 필수 도구는 단계를 미리 예약하고, LLM이 다른 도구만 고르거나 필수 도구가 실패하면 조건이 맞을 때 규칙 호출로 한 번 더 시도한다. 초안 점검은 중복 가능성, 관련 글, 새 글 또는 기존 글 댓글 제안, 개선 제목, 태그를 반환한다. 중복 점검 결과가 없으면 중복 판단과 제안 값은 `null`이다.
 
