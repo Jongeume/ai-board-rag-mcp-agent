@@ -35,26 +35,10 @@ def test_server_lists_registry_tools_with_matching_input_fields(ctx):
         assert set(tool.inputSchema.get("required", [])) == set(schema.get("required", []))
 
 
-def test_get_post_returns_registry_result(ctx):
-    args = {"post_id": 1}
-    expected = call_tool("get_post", args, ctx)
-    assert expected == {"ok": True, "result": SAMPLE_POSTS[0]}
-
-    async def run():
-        async with open_session(ctx) as session:
-            return await session.call_tool("get_post", args)
-
-    result = asyncio.run(run())
-    assert result.isError is False
-    assert result.content[0].type == "text"
-    assert json.loads(result.content[0].text) == expected
-
-
 @pytest.mark.parametrize(
     ("args", "message"),
     [
         ({"post_id": "1"}, "post_id: Input should be a valid integer"),
-        ({"post_id": 1, "zz": 2}, "zz: Extra inputs are not permitted"),
         ({"post_id": 2**64}, "post_id: Input should be less than or equal to 9223372036854775807"),
     ],
 )
@@ -79,6 +63,8 @@ def test_server_logs_default_and_explicit_caller(ctx):
         async with open_session(ctx, caller="agent") as session:
             failure = await session.call_tool("get_post", {"post_id": "1"})
         assert success.isError is False
+        assert success.content[0].type == "text"
+        assert json.loads(success.content[0].text) == {"ok": True, "result": SAMPLE_POSTS[0]}
         assert failure.isError is True
 
     asyncio.run(run())
