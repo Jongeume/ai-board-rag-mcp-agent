@@ -33,6 +33,7 @@ class AgentState(TypedDict, total=False):
     call_counts: dict[str, int]
     seen_calls: set[tuple[str, str]]
     iterations: int
+    attempts: int
     unfillable: dict[str, str]
     reminded: bool
     selection: Literal["tools", "invalid", "end"]

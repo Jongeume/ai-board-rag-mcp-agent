@@ -267,3 +267,34 @@ check_result ─ 알릴 빈 칸 있음 · iterations < max_steps → select_tool
 - [ ] **Step 2: 실패 확인** — `.venv/Scripts/python -m pytest -q tests/test_agent_graph.py tests/test_agent_compose.py` 새 테스트 FAIL.
 - [ ] **Step 3: 구현** — 위 규칙 1~4.
 - [ ] **Step 4: 통과 확인** — 같은 명령 PASS, `.venv/Scripts/ruff check .` 통과.
+
+### Task 7: 대체 경로 검증 지적 처리 (결정 `.ai/runs/agent-goal-loop/fallback-2/decision.md`)
+
+Task 6 의 규칙 1 · 2 · 4 를 아래로 바꾼다. 나머지 Task 6 규칙은 그대로.
+
+**Files:**
+- Modify: `app/agent/graph.py`, `app/agent/state.py`, `README.md` (57행 Agent 문단)
+- Test: `tests/test_agent_graph.py`
+
+**Interfaces:**
+- 상태 : `attempts: int` — 이 실행에서 tool 호출 **시도** 수. `execute_calls` 가 처리한 호출(성공 · 실패 · 같은 호출 차단 · 상한 차단 · MCP 입력 검증 실패) 수 + `select_tool` 에서 걸러낸 호출(`invalid_tool_calls` · JSON 으로 바꿀 수 없는 인자) 수.
+
+규칙:
+1. **조건 (Task 6 규칙 1 대체)** : 마지막 `select_tool` 의 모델 호출이 예외(모델 없음 포함)로 끝났고 (`selection_failed`) **`attempts == 0`** 일 때만 보충한다. 인자 오류만 낸 선택이 한 번이라도 있었으면 보충하지 않는다. "끝"으로 스스로 끝낸 뒤 다시 알림에서 예외가 난 경우는 `attempts == 0` 이면 보충한다. 반복 상한 도달 경로는 그대로 보충하지 않는다.
+2. **rag_qa (Task 6 규칙 2 대체 부분)** : `rag_ask {"question": request}` 를 먼저 부르고, 그 step 이 실패하면 `search_posts {"keyword": extract_keyword(request) 또는 request.strip()[:100]}` 를 한 번 더 부른다 (둘 다 `source == "fallback"`). 다른 유형은 Task 6 매핑 그대로, 실패하면 그 실패 이유가 `failures` 와 답변 꼬리말에 그대로 남는다.
+3. **로그 (Task 6 규칙 4 보강)** : `node == "fallback"` 줄은 부른 호출마다 하나씩, `tool` · `args`(JSON 문자열, 200자 자름 — `run_tools` 줄과 같은 방식) · `ok` 를 남긴다.
+4. **안내** : fallback step 중 하나라도 성공하면 `모델을 쓸 수 없어 기본 tool(<성공한 이름>)로 대신했습니다.`, 모두 실패하면 `모델을 쓸 수 없어 기본 tool(<이름들, 쉼표>)을 시도했지만 실패했습니다.`
+5. **README** : Agent 문단에 "LLM 선택이 실패해 tool 시도가 0회면 유형별 기본 tool 을 한 번 부른다(rag_qa 는 rag_ask 실패 시 search_posts 까지), 출처는 fallback 으로 표시" 를 넣는다.
+
+- [ ] **Step 1: 실패하는 테스트** (`tests/test_agent_graph.py`)
+  - `test_rag_qa_fallback_uses_search_posts_when_rag_ask_fails` : model=None, 색인 없음(또는 rag_ask 실패) → steps 가 `[("rag_ask", False, "fallback"), ("search_posts", True, "fallback")]`, `tools_used == ["search_posts"]`, `답변 또는 후보: 확인하지 못함` 이 failures 에 없음, 안내가 `기본 tool(search_posts)로 대신했습니다`.
+  - `test_rag_qa_fallback_stops_after_rag_ask_success` : model=None, 색인 있음 → steps 가 rag_ask 하나.
+  - `test_no_fallback_after_invalid_only_selection` : 가짜 모델이 `invalid_tool_calls` 만 있는 응답 → 예외 → 예외 → fallback step 없음.
+  - `test_fallback_after_self_end_then_reminder_error` : 가짜 모델이 "끝" → (다시 알림 뒤) `RuntimeError` → fallback 1회.
+  - `test_no_fallback_when_iteration_limit_is_zero` : `max_steps=0`, model=None → steps 비어 있음, failures 에 `최대 반복(0회)에 도달해 멈췄습니다` (상한 규칙만으로 막히는지 확인 — 기존 `test_no_fallback_at_iteration_limit` 도 유지하되 fallback 노드 로그 줄이 없음을 단언에 추가).
+  - `test_fallback_log_records_args` : model=None, writing_help → `node == "fallback"` 줄의 `args` 에 초안 본문이 들어 있다.
+  - `test_fallback_reports_failure_honestly` : model=None, check_draft, 색인 없음 → `failures` 에 `detect_duplicate:` 실패 이유, 답변 첫 줄이 `…을 시도했지만 실패했습니다.`
+  - 기존 `test_no_fallback_after_any_tool_call` 등 Task 6 테스트는 새 정의에 맞게 유지.
+- [ ] **Step 2: 실패 확인** — `.venv/Scripts/python -m pytest -q tests/test_agent_graph.py` 새 테스트 FAIL.
+- [ ] **Step 3: 구현** — 규칙 1~5.
+- [ ] **Step 4: 통과 확인** — 같은 명령 PASS, `.venv/Scripts/ruff check .` 통과.
