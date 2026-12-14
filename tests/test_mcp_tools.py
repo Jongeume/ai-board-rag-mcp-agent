@@ -226,6 +226,17 @@ def test_detect_duplicate_rates_unrelated_body_low(indexed_ctx):
     assert response["result"]["top_score"] < indexed_ctx.dup_medium
 
 
+@pytest.mark.parametrize("posts", [SAMPLE_POSTS, []], ids=["with-candidates", "empty-index"])
+def test_detect_duplicate_reports_pending_index_count(ctx, posts):
+    make_index(posts, ctx.index_path)
+    response = call_tool(
+        "detect_duplicate", {"body": SAMPLE_POSTS[0]["body"]}, replace(ctx, embed=fake_embed),
+    )
+    assert response["ok"] is True
+    assert bool(response["result"]["candidates"]) == bool(posts)
+    assert response["result"]["pending_index_count"] == 0
+
+
 @pytest.mark.parametrize(("dup_high", "dup_medium", "level"), [
     (0.8, 0.6, "high"),
     (0.80001, 0.8, "medium"),
@@ -240,7 +251,8 @@ def test_detect_duplicate_uses_context_thresholds_and_searches_full_draft(
     embed = Mock(return_value=[[1.0]])
     ctx = replace(ctx, embed=embed, dup_high=dup_high, dup_medium=dup_medium)
     assert call_tool("detect_duplicate", {"title": "초안 제목", "body": "초안 본문"}, ctx) == {
-        "ok": True, "result": {"level": level, "top_score": 0.8, "candidates": [candidate]},
+        "ok": True,
+        "result": {"level": level, "top_score": 0.8, "candidates": [candidate], "pending_index_count": 0},
     }
     embed.assert_called_once_with(["초안 제목\n\n초안 본문"], "query")
     search.assert_called_once_with(ctx.index_path, [1.0], k=5)
@@ -249,7 +261,7 @@ def test_detect_duplicate_uses_context_thresholds_and_searches_full_draft(
 def test_detect_duplicate_rates_empty_index_low(ctx):
     make_index([], ctx.index_path)
     assert call_tool("detect_duplicate", {"body": "초안"}, replace(ctx, embed=fake_embed)) == {
-        "ok": True, "result": {"level": "low", "top_score": 0.0, "candidates": []},
+        "ok": True, "result": {"level": "low", "top_score": 0.0, "candidates": [], "pending_index_count": 0},
     }
 
 

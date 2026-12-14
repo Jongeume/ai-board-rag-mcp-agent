@@ -51,7 +51,7 @@ def fallback_title(draft, request) -> str:
 def _duplicate_parts(results, posts, min_score):
     found = results.get("detect_duplicate")
     if found is None:
-        return None, [], None, None
+        return None, [], None, None, None
     related = [
         {
             "post_id": hit["post_id"], "title": hit["title"], "score": hit["score"],
@@ -60,9 +60,10 @@ def _duplicate_parts(results, posts, min_score):
         for hit in found["candidates"] if hit["score"] >= min_score
     ]
     duplicate = {"level": found["level"], "top_score": found["top_score"]}
+    pending_index_count = found.get("pending_index_count")
     if found["level"] == "high" and found["candidates"]:
-        return duplicate, related, "comment", found["candidates"][0]["post_id"]
-    return duplicate, related, "new_post", None
+        return duplicate, related, "comment", found["candidates"][0]["post_id"], pending_index_count
+    return duplicate, related, "new_post", None, pending_index_count
 
 
 def _duplicate_sentence(duplicate, target):
@@ -139,10 +140,11 @@ def compose_answer(state, model, min_score) -> dict:
             result = {"post": posts.get(state["post_id"]), "summary": summary["summary"] if summary else None}
             body = result["summary"] or "요약을 만들지 못했습니다."
     else:
-        duplicate, related, recommendation, target = _duplicate_parts(results, posts, min_score)
+        duplicate, related, recommendation, target, pending_index_count = _duplicate_parts(results, posts, min_score)
         duplicate_result = {
             "duplicate": duplicate, "related_posts": related,
             "recommendation": recommendation, "target_post_id": target,
+            "pending_index_count": pending_index_count,
         }
         sentence = _duplicate_sentence(duplicate, target)
         if intent == "duplicate_check":
