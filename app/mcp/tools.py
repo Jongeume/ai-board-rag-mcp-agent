@@ -139,10 +139,11 @@ def suggest_tags(inputs: SuggestTagsInput, ctx: ToolContext) -> dict:
 
 def detect_duplicate(inputs: DetectDuplicateInput, ctx: ToolContext) -> dict:
     with closing(db.connect(ctx.db_path)) as conn:
-        pending_index_count = jobs.pending_index_count(conn)
+        pending, failed = jobs.index_counts(conn)
+    counts = {"pending_index_count": pending, "failed_index_count": failed}
     hits = _search_draft(inputs.text, ctx, k=inputs.k)
     if not hits:
-        return {"level": "low", "top_score": 0.0, "candidates": [], "pending_index_count": pending_index_count}
+        return {"level": "low", "top_score": 0.0, "candidates": [], **counts}
 
     top_score = hits[0]["score"]
     if top_score >= ctx.dup_high:
@@ -153,7 +154,7 @@ def detect_duplicate(inputs: DetectDuplicateInput, ctx: ToolContext) -> dict:
         level = "low"
     fields = ("post_id", "title", "score")
     candidates = [{field: hit[field] for field in fields} for hit in hits]
-    return {"level": level, "top_score": top_score, "candidates": candidates, "pending_index_count": pending_index_count}
+    return {"level": level, "top_score": top_score, "candidates": candidates, **counts}
 
 
 TOOL_DEFINITIONS = (

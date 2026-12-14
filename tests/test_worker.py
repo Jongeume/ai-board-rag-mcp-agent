@@ -223,6 +223,24 @@ def test_server_retry_delay_wins(pg_url, post_id, make_worker):
     assert job["next_run_at"] == clock() + timedelta(seconds=17)
 
 
+def test_server_delay_over_lease_reschedules_without_sleep(pg_url, post_id):
+    from app.rag.worker import Worker
+
+    clock = fakes.FakeClock()
+    sleeps = []
+
+    def embed(texts, task):
+        _raise_rate_limit("3600s")
+
+    worker = Worker(pg_url, embed=embed, clock=clock, sleep=sleeps.append)
+    assert worker.run_once() == "retry"
+    job, = _jobs(pg_url, post_id)
+    assert job["next_run_at"] == clock() + timedelta(seconds=300)
+    assert job["locked_until"] is None
+    assert job["status"] == "pending"
+    assert sleeps == []
+
+
 def test_gives_up_after_five_retries(pg_url, post_id, make_worker):
     clock = fakes.FakeClock()
 

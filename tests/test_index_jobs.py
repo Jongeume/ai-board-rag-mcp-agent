@@ -7,6 +7,8 @@ from langchain_core.messages import AIMessage
 from app import db, llm, repo
 from app.agent import chat_model
 from app.rag import embeddings, jobs
+from app.rag.worker import Worker
+from tests import fakes
 from tests.fakes import FakeToolModel, SAMPLE_POSTS, fake_embed, fake_generate_factory, make_index, seed_sample_posts
 
 pytestmark = pytest.mark.integration
@@ -181,3 +183,54 @@ def test_ai_check_shows_pending_index_count(client, app, pg_url, monkeypatch):
     data = response.get_json()
     assert data["intent"] == "check_draft"
     assert data["result"]["pending_index_count"] == 1
+
+
+@pytest.fixture
+def failed_post_id(client, pg_url):
+    seed_sample_posts(pg_url)
+    fakes.drain(pg_url)
+    response = client.post("/api/posts", json={"title": "색인에 실패할 글", "body": "본문"})
+    assert response.status_code == 201
+    assert Worker(pg_url, embed=embeddings.embed_texts).run_once() == "failed"
+    return response.get_json()["id"]
+
+
+def test_failed_post_counts_as_failed_not_pending(client, pg_url, failed_post_id):
+    with closing(db.connect(pg_url)) as conn:
+        assert jobs.pending_index_count(conn) == 0
+        assert jobs.failed_index_count(conn) == 1
+
+    response = client.post(f"/api/posts/{failed_post_id}/comments", json={"body": "색인 다시 시도"})
+    assert response.status_code == 201
+    with closing(db.connect(pg_url)) as conn:
+        assert jobs.pending_index_count(conn) == 1
+        assert jobs.failed_index_count(conn) == 0
+
+    assert fakes.drain(pg_url) == 1
+    with closing(db.connect(pg_url)) as conn:
+        assert jobs.pending_index_count(conn) == 0
+        assert jobs.failed_index_count(conn) == 0
+
+
+def test_ai_check_shows_failed_index_count(client, failed_post_id, monkeypatch):
+    monkeypatch.setattr(embeddings, "embed_texts", fake_embed)
+    monkeypatch.setattr(llm, "generate", fake_generate_factory("가짜 답변"))
+    draft = {"title": "", "body": SAMPLE_POSTS[0]["body"], "tags": []}
+    model = FakeToolModel(messages=iter([
+        AIMessage(content="", tool_calls=[
+            {"id": "dup", "name": "detect_duplicate", "args": {"body": draft["body"]}},
+            {"id": "tag", "name": "suggest_tags", "args": {"body": draft["body"]}},
+        ]),
+        AIMessage(content="", tool_calls=[
+            {"id": "detail", "name": "get_post", "args": {"post_id": SAMPLE_POSTS[0]["id"]}},
+        ]),
+        {"improved_title": "문맥 교환 비용이 헷갈립니다", "message": "비슷한 글이 있습니다."},
+    ]))
+    monkeypatch.setattr(chat_model, "make_chat_model", lambda: model)
+
+    response = client.post("/api/agent/run", json={"request": "이 초안을 점검해줘", "mode": "check", "draft": draft})
+    assert response.status_code == 200
+    data = response.get_json()
+    assert data["intent"] == "check_draft"
+    assert data["result"]["failed_index_count"] == 1
+    assert data["result"]["pending_index_count"] == 0

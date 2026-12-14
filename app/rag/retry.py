@@ -13,6 +13,7 @@ except ImportError:
 
 
 MAX_RETRIES = 5
+MAX_SERVER_DELAY = 300.0
 BASE_DELAY = 2.0
 JITTER = 1.0
 _RETRY_INFO_TYPE = "type.googleapis.com/google.rpc.RetryInfo"
@@ -69,12 +70,13 @@ def server_retry_delay(error: APIError) -> float | None:
             if isinstance(delay, str) and delay.endswith("s"):
                 seconds = _parse_seconds(delay[:-1])
                 if seconds is not None:
-                    return seconds
+                    return min(seconds, MAX_SERVER_DELAY)
 
     headers = getattr(error.response, "headers", None)
     if headers is None:
         return None
-    return _parse_seconds(headers.get("Retry-After"))
+    seconds = _parse_seconds(headers.get("Retry-After"))
+    return min(seconds, MAX_SERVER_DELAY) if seconds is not None else None
 
 
 def backoff_delay(retry_number: int, rand: Callable[[], float]) -> float:

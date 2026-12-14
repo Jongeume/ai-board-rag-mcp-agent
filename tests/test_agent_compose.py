@@ -122,7 +122,9 @@ def test_duplicate_check_recommends_comment_on_the_same_post(ctx):
         intent="duplicate_check",
     )
     result = state["result"]
-    assert set(result) == {"duplicate", "related_posts", "recommendation", "target_post_id", "pending_index_count"}
+    assert set(result) == {
+        "duplicate", "related_posts", "recommendation", "target_post_id", "pending_index_count", "failed_index_count",
+    }
     assert result["pending_index_count"] == 0
     assert result["duplicate"]["level"] == "high"
     assert (result["recommendation"], result["target_post_id"]) == ("comment", 1)
@@ -191,7 +193,7 @@ def test_check_draft_result_has_every_field(ctx):
     result = state["result"]
     assert set(result) == {
         "duplicate", "related_posts", "recommendation", "target_post_id", "improved_title", "suggested_tags",
-        "pending_index_count",
+        "pending_index_count", "failed_index_count",
     }
     assert result["pending_index_count"] == 0
     assert (result["recommendation"], result["target_post_id"]) == ("comment", 1)

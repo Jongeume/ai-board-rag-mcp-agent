@@ -110,6 +110,22 @@ def test_retry_after_header_is_fallback(retry_delay, header, expected):
     assert server_retry_delay(ClientError(429, payload, response)) == expected
 
 
+@pytest.mark.parametrize(
+    ("retry_delay", "headers", "expected"),
+    [("3600s", {}, 300.0), (None, {"Retry-After": "900"}, 300.0), ("17s", {}, 17.0)],
+    ids=["retry-info-capped", "retry-after-capped", "short-delay-unchanged"],
+)
+def test_server_retry_delay_is_capped(retry_delay, headers, expected):
+    details = []
+    if retry_delay is not None:
+        details.append({"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": retry_delay})
+    response = httpx2.Response(429, headers=headers)
+    error = ClientError(429, {"error": {"details": details}}, response)
+
+    assert next_step(classify_error(_wrap(error)), 1, lambda: 0.0) == expected
+    assert server_retry_delay(error) == expected
+
+
 def test_backoff_schedule_with_jitter():
     schedule = [2, 4, 8, 16, 32]
     assert [backoff_delay(n, lambda: 0.0) for n in range(1, 6)] == schedule

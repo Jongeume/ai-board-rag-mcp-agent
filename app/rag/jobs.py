@@ -17,9 +17,25 @@ def enqueue_all(conn: Connection) -> int:
 
 
 def pending_index_count(conn: Connection) -> int:
+    pending, _ = index_counts(conn)
+    return pending
+
+
+def failed_index_count(conn: Connection) -> int:
+    _, failed = index_counts(conn)
+    return failed
+
+
+def index_counts(conn: Connection) -> tuple[int, int]:
     row = conn.execute("""
-        SELECT count(*) AS count
-        FROM posts
-        WHERE indexed_at IS NULL OR updated_at > indexed_at
+        SELECT count(*) FILTER (WHERE latest.status IS DISTINCT FROM 'failed') AS pending,
+               count(*) FILTER (WHERE latest.status = 'failed') AS failed
+        FROM posts AS p
+        LEFT JOIN (
+            SELECT DISTINCT ON (post_id) post_id, status
+            FROM index_jobs
+            ORDER BY post_id, id DESC
+        ) AS latest ON latest.post_id = p.id
+        WHERE p.indexed_at IS NULL OR p.updated_at > p.indexed_at
     """).fetchone()
-    return row["count"]
+    return row["pending"], row["failed"]
