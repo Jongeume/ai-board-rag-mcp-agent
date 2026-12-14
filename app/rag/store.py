@@ -1,5 +1,6 @@
 import os
 from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 
 from pgvector import Vector
@@ -61,7 +62,9 @@ def indexed_models(url: str) -> list[str]:
         return _indexed_models(conn)
 
 
-def _replace_chunks(conn: Connection, rows: list[tuple[int, int, str, Vector]], model: str) -> None:
+def _replace_chunks(
+    conn: Connection, rows: list[tuple[int, int, str, Vector]], model: str, updated_at_by_id: dict[int, datetime]
+) -> None:
     # Serialize full rebuilds so concurrent DELETEs each see the preceding rebuild's rows.
     conn.execute("LOCK TABLE chunks IN SHARE ROW EXCLUSIVE MODE")
     conn.execute("DELETE FROM chunks")
@@ -70,12 +73,21 @@ def _replace_chunks(conn: Connection, rows: list[tuple[int, int, str, Vector]], 
             INSERT INTO chunks (post_id, chunk_index, text, embedding, embed_model)
             VALUES (%s, %s, %s, %s, %s)
         """, ((*row, model) for row in rows))
-    conn.execute("UPDATE posts SET indexed_at = updated_at WHERE id = ANY(%s)", (sorted({row[0] for row in rows}),))
+    conn.execute("""
+        UPDATE posts AS p SET indexed_at = s.updated_at
+        FROM unnest(%s::bigint[], %s::timestamptz[]) AS s(id, updated_at)
+        WHERE p.id = s.id
+    """, (list(updated_at_by_id), list(updated_at_by_id.values())))
 
 
 def build_index(posts: list[dict], embed, url: str) -> dict:
     chunks = build_chunks(posts)
     model = current_embed_model()
+    with closing(db.connect(url)) as conn:
+        snapshot = conn.execute(
+            "SELECT id, updated_at FROM posts WHERE id = ANY(%s)", ([post["id"] for post in posts],)
+        ).fetchall()
+    updated_at_by_id = {row["id"]: row["updated_at"] for row in snapshot}
     vectors = embed([chunk["text"] for chunk in chunks], "document") if chunks else []
     if len(vectors) != len(chunks) or any(len(vector) != EMBED_DIM for vector in vectors):
         raise ValueError("색인에 사용할 임베딩 개수 또는 차원이 올바르지 않습니다")
@@ -85,7 +97,7 @@ def build_index(posts: list[dict], embed, url: str) -> dict:
         for chunk, vector in zip(chunks, vectors, strict=True)
     ]
     with closing(db.connect(url)) as conn, conn.transaction():
-        _replace_chunks(conn, rows, model)
+        _replace_chunks(conn, rows, model, updated_at_by_id)
 
     return {"posts": len(posts), "chunks": len(chunks), "model": model, "dim": EMBED_DIM}
 

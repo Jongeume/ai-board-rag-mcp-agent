@@ -50,6 +50,26 @@ def test_build_index_counts_and_metadata(sample_url):
     assert store.search(sample_url, query, k=1)[0]["tags"] == []
 
 
+@pytest.mark.integration
+def test_comment_during_embedding_leaves_post_pending(sample_url):
+    with closing(db.connect(sample_url)) as conn:
+        posts = repo.list_posts_full(conn)
+        original = conn.execute("SELECT updated_at FROM posts WHERE id = 1").fetchone()["updated_at"]
+
+    def embed(texts, task):
+        with closing(db.connect(sample_url)) as conn:
+            repo.add_comment(conn, 1, "테스터", "임베딩 중 작성한 댓글")
+        return fake_embed(texts, task)
+
+    store.build_index(posts, embed, sample_url)
+
+    with closing(db.connect(sample_url)) as conn:
+        stamps = conn.execute("SELECT indexed_at, updated_at FROM posts ORDER BY id").fetchall()
+    assert stamps[0]["indexed_at"] < stamps[0]["updated_at"]
+    assert stamps[0]["indexed_at"] == original
+    assert all(row["indexed_at"] == row["updated_at"] for row in stamps[1:])
+
+
 def test_rebuilding_removes_old_chunks(sample_url):
     make_index(SAMPLE_POSTS, sample_url)
 
