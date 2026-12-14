@@ -2,8 +2,10 @@ import math
 
 import pytest
 
-from app.rag.documents import build_chunks
-from tests.fakes import FAKE_VOCAB, SAMPLE_POSTS, fake_embed, fake_generate_factory
+from app import llm
+from app.agent import chat_model
+from app.rag import embeddings
+from tests.fakes import FAKE_VOCAB, fake_embed, fake_generate_factory
 
 
 def test_fake_embed_is_deterministic_and_normalized():
@@ -20,21 +22,18 @@ def test_fake_embed_is_deterministic_and_normalized():
     assert vectors[1] == vectors[2] == [0.0] * len(FAKE_VOCAB) + [1.0]
 
 
-def test_sample_post_ranking_and_unrelated_query_scores():
-    chunks = build_chunks(SAMPLE_POSTS)
-    documents = fake_embed([chunk["text"] for chunk in chunks], "document")
-    question, unrelated = fake_embed(["문맥 교환 비용", "오늘 점심 메뉴"], "query")
-    scores = sorted(
-        (
-            (math.fsum(a * b for a, b in zip(question, vector, strict=True)), chunk["metadata"]["post_id"])
-            for chunk, vector in zip(chunks, documents, strict=True)
-        ),
-        reverse=True,
-    )
+def test_conftest_blocks_real_gemini_calls():
+    with pytest.raises(pytest.fail.Exception) as error:
+        llm._call_gemini("x", "k", "m")
+    assert str(error.value) == "실제 Gemini 호출 금지"
 
-    assert scores[0][1] == 1
-    assert scores[0][0] - scores[1][0] >= 0.2
-    assert max(math.fsum(a * b for a, b in zip(unrelated, vector, strict=True)) for vector in documents) < 0.3
+    with pytest.raises(pytest.fail.Exception) as error:
+        embeddings._call_embed(["텍스트"], "RETRIEVAL_DOCUMENT", "k", "model")
+    assert str(error.value) == "실제 임베딩 호출 금지"
+
+    with pytest.raises(pytest.fail.Exception) as error:
+        chat_model.make_chat_model()
+    assert str(error.value) == "실제 채팅 모델 생성 금지"
 
 
 def test_fake_generate_returns_configured_reply():

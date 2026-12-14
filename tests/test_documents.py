@@ -12,28 +12,27 @@ def test_document_has_all_parts():
     assert "본문:\nB" in d["content"] and "- s2: C" in d["content"]
     assert d["metadata"] == {"post_id": 7, "title": "T", "tags": ["os", "rag"], "created_at": "2026-12-01T09:00:00"}
 
-def test_short_text_is_one_chunk():
-    assert chunk_text("짧은 글", 500, 100) == ["짧은 글"]
-
 def test_boundary_lengths():
     assert chunk_text("가" * 500, 500, 100) == ["가" * 500]
     assert len(chunk_text("가" * 501, 500, 100)) == 2
     assert chunk_text("", 500, 100) == [] and chunk_text("  \n\n ", 500, 100) == []
 
-def test_450_char_paragraphs_still_respect_limit():
-    text = "가" * 450 + "\n\n" + "나" * 450
-    chunks = chunk_text(text, 500, 100)
-    assert all(len(c) <= 500 for c in chunks)
-    for a, b in zip(chunks, chunks[1:]):
-        assert b.startswith(a[-100:])
-    assert sum(c.count("가") for c in chunks) >= 450 and sum(c.count("나") for c in chunks) >= 450
-    assert [len(c) for c in chunks] == [450, 500, 152]
+def test_chunking_preserves_paragraphs_with_size_and_overlap_limits():
+    two_paragraphs = chunk_text("가" * 450 + "\n\n" + "나" * 450, 500, 100)
+    huge_paragraph = chunk_text("다" * 1300, 500, 100)
 
-def test_no_blank_line_inside_a_paragraph():
-    text = "가" * 450 + "\n\n" + "나" * 450
-    for c in chunk_text(text, 500, 100) + chunk_text("다" * 1300, 500, 100):
-        for ch in "가나다":
-            assert f"{ch}\n\n{ch}" not in c, c
+    assert [len(chunk) for chunk in two_paragraphs] == [450, 500, 152]
+    assert sum(chunk.count("가") for chunk in two_paragraphs) >= 450
+    assert sum(chunk.count("나") for chunk in two_paragraphs) >= 450
+    assert len(huge_paragraph) >= 3
+
+    for chunks in (two_paragraphs, huge_paragraph):
+        assert all(len(chunk) <= 500 for chunk in chunks)
+        for previous, current in zip(chunks, chunks[1:]):
+            assert current.startswith(previous[-100:])
+        for chunk in chunks:
+            for char in "가나다":
+                assert f"{char}\n\n{char}" not in chunk, chunk
 
 def test_long_text_chunks_respect_size_and_overlap():
     text = "\n\n".join(f"문단{i} " + "가" * 180 for i in range(8))
@@ -44,10 +43,6 @@ def test_long_text_chunks_respect_size_and_overlap():
     paragraphs = text.split("\n\n")
     for p in paragraphs:
         assert any(p[:20] in c for c in chunks)
-
-def test_single_huge_paragraph_is_split():
-    chunks = chunk_text("가" * 1300, 500, 100)
-    assert len(chunks) >= 3 and all(len(c) <= 500 for c in chunks)
 
 @pytest.mark.parametrize("overlap", [-1, 498, 500])
 def test_bad_overlap_raises(overlap):

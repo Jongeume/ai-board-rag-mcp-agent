@@ -2,13 +2,10 @@ from app import llm
 from app.summary import build_summary_prompt
 
 
-def test_prompt_contains_post_and_comments():
+def test_prompt_contains_post_with_or_without_comments():
     post = {"title": "T", "body": "B", "tags": ["os"], "comments": [{"author": "s2", "body": "C"}]}
     p = build_summary_prompt(post)
     assert all(s in p for s in ["T", "B", "os", "s2", "C", "질문 요지", "댓글 흐름", "결론"])
-
-
-def test_prompt_for_post_without_comments():
     p = build_summary_prompt({"title": "T", "body": "B", "tags": [], "comments": []})
     assert all(s in p for s in ["T", "B", "질문 요지", "댓글 흐름", "결론 없음"])
 

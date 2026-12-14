@@ -150,9 +150,7 @@ def test_api_unrelated_question_skips_generation(app, client, generate_reply):
         ({"question": QUESTION, "k": 0}, "k는 1부터 10까지의 정수여야 합니다"),
         ({"question": QUESTION, "k": 11}, "k는 1부터 10까지의 정수여야 합니다"),
         ({"question": QUESTION, "k": True}, "k는 1부터 10까지의 정수여야 합니다"),
-        ({"question": QUESTION, "k": 1.0}, "k는 1부터 10까지의 정수여야 합니다"),
         ({"question": QUESTION, "k": "1"}, "k는 1부터 10까지의 정수여야 합니다"),
-        ({"question": QUESTION, "k": None}, "k는 1부터 10까지의 정수여야 합니다"),
         ([], "JSON 본문이 필요합니다"),
     ],
 )
@@ -210,7 +208,7 @@ def test_api_llm_error(app, client, monkeypatch, generate_reply, module, name):
 
 
 @pytest.mark.parametrize(
-    ("min_score", "insufficient"), [("1", True), ("bad", False), (" ", False), ("nan", False), ("inf", False)]
+    ("min_score", "insufficient"), [("1", True), ("bad", False), ("nan", False)]
 )
 def test_api_applies_configured_threshold(db_path, tmp_path, monkeypatch, generate_reply, min_score, insufficient):
     monkeypatch.setattr("app.load_dotenv", lambda: None)

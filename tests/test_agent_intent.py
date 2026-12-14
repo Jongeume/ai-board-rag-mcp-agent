@@ -197,10 +197,3 @@ def test_make_chat_model_configures_gemini(monkeypatch, model_name):
     assert model.model == llm.current_model()
     assert model.max_retries == 0
     assert model.timeout == 30
-
-
-def test_conftest_blocks_chat_model_factory():
-    with pytest.raises(pytest.fail.Exception) as exc:
-        chat_model.make_chat_model()
-
-    assert str(exc.value) == "실제 채팅 모델 생성 금지"

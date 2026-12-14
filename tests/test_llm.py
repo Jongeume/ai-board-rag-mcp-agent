@@ -47,11 +47,14 @@ def test_client_gets_api_key_model_and_timeout(monkeypatch):
     assert seen["http_options"].timeout == llm._http_options().timeout == 30 * 1000  # Task 0 Step 8 의 단위
 
 
-def test_rate_limit_message():
-    class E(Exception):
+def test_classify_error_messages_for_rate_limit_and_sdk_timeout():
+    class RateLimitError(Exception):
         code = 429
 
-    assert llm._classify_error(E()) == "무료 호출 한도를 넘었습니다. 분당 한도면 잠시 후, 일일 한도면 내일 다시 시도하세요"
+    assert llm._classify_error(RateLimitError()) == (
+        "무료 호출 한도를 넘었습니다. 분당 한도면 잠시 후, 일일 한도면 내일 다시 시도하세요"
+    )
+    assert llm._classify_error(httpx2.TimeoutException("t")) == "Gemini 응답이 30초 안에 오지 않았습니다"
 
 
 def test_timeout_message(monkeypatch):
@@ -66,10 +69,6 @@ def test_timeout_message(monkeypatch):
     assert str(e.value) == "Gemini 응답이 30초 안에 오지 않았습니다"
 
 
-def test_sdk_timeout_exception_is_timeout():
-    assert llm._classify_error(httpx2.TimeoutException("t")) == "Gemini 응답이 30초 안에 오지 않았습니다"
-
-
 def test_current_model_reads_env(monkeypatch):
     monkeypatch.setenv("GEMINI_MODEL", "my-model")
     assert llm.current_model() == "my-model"
@@ -78,11 +77,6 @@ def test_current_model_reads_env(monkeypatch):
         assert llm.current_model() == llm.DEFAULT_MODEL
     monkeypatch.delenv("GEMINI_MODEL")
     assert llm.current_model() == llm.DEFAULT_MODEL
-
-
-def test_conftest_blocks_real_call():
-    with pytest.raises(pytest.fail.Exception):
-        llm._call_gemini("x", "k", "m")
 
 
 def test_sdk_error_becomes_llm_error(monkeypatch):

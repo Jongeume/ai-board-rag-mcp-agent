@@ -20,6 +20,13 @@ def test_assistant_page(client):
         assert re.search(rf'<script\b[^>]*\bsrc="/static/js/{re.escape(script)}"', html)
         assert client.get(f"/static/js/{script}").status_code == 200
 
+    agent_button = re.search(r'<button\b([^>]*)>Agent 에게 맡기기</button>', html)
+    assert agent_button is not None and 'id="agent-btn"' in agent_button[1] and 'type="button"' in agent_button[1]
+    for ident in ("agent-post-id", "agent-draft", "agent-tools", "agent-failures", "agent-steps"):
+        assert f'id="{ident}"' in html, ident
+    source = (REPO_ROOT / "static" / "js" / "assistant.js").read_text(encoding="utf-8")
+    assert "/api/agent/run" in source
+
 
 def test_board_pages_link_to_assistant(client):
     for url in ("/", "/posts/1", "/new"):
@@ -86,13 +93,3 @@ def test_new_page_has_ai_check_controls(client):
     assert 'button[type=submit]' in source
     assert "/api/agent/run" in source
     assert "이 초안을 점검해줘" in source
-
-
-def test_assistant_page_has_agent_controls(client):
-    html = client.get("/assistant").get_data(as_text=True)
-    button = re.search(r'<button\b([^>]*)>Agent 에게 맡기기</button>', html)
-    assert button is not None and 'id="agent-btn"' in button[1] and 'type="button"' in button[1]
-    for ident in ("agent-post-id", "agent-draft", "agent-tools", "agent-failures", "agent-steps"):
-        assert f'id="{ident}"' in html, ident
-    source = (REPO_ROOT / "static" / "js" / "assistant.js").read_text(encoding="utf-8")
-    assert "/api/agent/run" in source

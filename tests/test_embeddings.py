@@ -136,10 +136,3 @@ def test_sdk_call_passes_embedding_config_without_network(monkeypatch):
 
     monkeypatch.setattr(embeddings.genai, "Client", fake_client)
     assert _sdk_call(["텍스트"], "RETRIEVAL_QUERY", "k", "embedding-model") == [[3.0, 4.0]]
-
-
-def test_conftest_blocks_real_embed_call():
-    with pytest.raises(pytest.fail.Exception) as error:
-        embeddings._call_embed(["텍스트"], "RETRIEVAL_DOCUMENT", "k", "model")
-
-    assert str(error.value) == "실제 임베딩 호출 금지"

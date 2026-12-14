@@ -31,12 +31,15 @@ def test_connect_creates_missing_folder(tmp_path):
     assert path.exists()
 
 
-def test_app_initializes_empty_db_file(tmp_path):
-    path = tmp_path / "empty.db"
-    path.write_bytes(b"")
-    create_app({"DATABASE": str(path), "TESTING": True})
-    names = {r["name"] for r in connect(str(path)).execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    assert "posts" in names
+def test_app_initializes_database_from_empty_file_or_missing_folder(tmp_path):
+    empty_file = tmp_path / "empty.db"
+    empty_file.write_bytes(b"")
+    missing_folder_db = tmp_path / "no" / "x.db"
+
+    for path in (empty_file, missing_folder_db):
+        create_app({"DATABASE": str(path), "TESTING": True})
+        names = {r["name"] for r in connect(str(path)).execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert "posts" in names, path
 
 
 def test_default_db_path_rules(monkeypatch, tmp_path):
@@ -58,10 +61,3 @@ def test_resolve_repo_path_for_output(monkeypatch, tmp_path):
     absolute = str(tmp_path / "rag.jsonl")
     assert db_mod.resolve_repo_path("data/rag_docs.jsonl") == str(REPO_ROOT / "data" / "rag_docs.jsonl")
     assert db_mod.resolve_repo_path(absolute) == absolute
-
-
-def test_create_app_creates_missing_folder(tmp_path):
-    path = tmp_path / "no" / "x.db"
-    create_app({"DATABASE": str(path), "TESTING": True})
-    names = {r["name"] for r in connect(str(path)).execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    assert "posts" in names
