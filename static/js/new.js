@@ -44,6 +44,9 @@ function showCheck(data) {
   checkDuplicate.textContent = result.duplicate
     ? `중복 가능성 : ${result.duplicate.level} (점수 ${Number(result.duplicate.top_score).toFixed(3)})`
     : "중복 점검을 하지 못했습니다";
+  if (result.pending_index_count > 0) {
+    checkDuplicate.textContent += ` · 아직 색인 중인 글 ${result.pending_index_count}개`;
+  }
 
   checkRelated.textContent = "";
   for (const related of result.related_posts ?? []) {
