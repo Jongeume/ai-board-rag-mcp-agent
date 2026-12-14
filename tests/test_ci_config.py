@@ -53,6 +53,40 @@ def test_full_checks_workflow():
     assert all("-m" not in line.split(pytest_command, 1)[1] for line in pytest_commands)
 
 
+def test_smoke_workflow():
+    workflow = WORKFLOWS / "smoke.yml"
+    assert workflow.is_file()
+    contents = workflow.read_text(encoding="utf-8")
+
+    for setting in (
+        "workflow_dispatch:",
+        "branches: [main, dev]",
+        "types: [opened, synchronize, reopened, labeled]",
+        "if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'real-smoke')",
+        "secrets.GEMINI_API_KEY",
+        "pgvector/pgvector:0.8.1-pg17",
+        "DATABASE_URL: postgresql://board:board@localhost:5432/board",
+        "persist-credentials: false",
+    ):
+        assert setting in contents
+
+    steps = (
+        "python scripts/seed.py",
+        "python scripts/build_index.py",
+        "python scripts/worker.py --drain",
+        "count(DISTINCT post_id) FROM chunks",
+        "FROM index_jobs WHERE status = 'failed'",
+        "python scripts/agent_smoke.py --out smoke-out",
+        'grep -rqF -- "$GEMINI_API_KEY" smoke-out',
+        "actions/upload-artifact@v4",
+    )
+    positions = [contents.index(step) for step in steps]
+    assert positions == sorted(positions)
+    assert "always() && steps.check-logs.outcome == 'success'" in contents
+    assert 'echo "$GEMINI_API_KEY"' not in contents
+    assert "echo ${{ secrets" not in contents
+
+
 def test_readme_has_no_sqlite_or_chroma():
     contents = (ROOT / "README.md").read_text(encoding="utf-8")
 
