@@ -91,6 +91,7 @@ def test_fallback_runs_default_tool_when_model_is_missing(ctx, app, request_text
 
     step, = state["steps"]
     assert (step["source"], step["tool"], step["args"], step["ok"]) == ("fallback", name, args, True)
+    assert state["attempts"] == 1
     assert state["selection_failed"] is True
     assert state["tools_used"] == [name]
     assert state["answer"].splitlines()[0] == f"모델을 쓸 수 없어 기본 tool({name})로 대신했습니다."
@@ -121,7 +122,7 @@ def test_no_fallback_when_model_ends_by_itself(ctx):
     assert state["selection_failed"] is False
 
 
-def test_no_fallback_at_iteration_limit(ctx):
+def test_no_fallback_at_iteration_limit(ctx, app):
     state, _ = run(
         ctx, tool_calls(("search-1", "search_posts", {"keyword": "프로세스"})),
         tool_calls(("search-2", "search_posts", {"keyword": "TCP"})), post_id=1, max_steps=2,
@@ -129,6 +130,7 @@ def test_no_fallback_at_iteration_limit(ctx):
 
     assert [step["source"] for step in state["steps"]] == ["llm", "llm"]
     assert "최대 반복(2회)에 도달해 멈췄습니다" in state["failures"]
+    assert not any(entry["node"] == "fallback" for entry in read_jsonl(app.config["AGENT_LOG_PATH"]))
 
 
 def test_no_fallback_after_any_tool_call(ctx):
@@ -140,6 +142,7 @@ def test_no_fallback_after_any_tool_call(ctx):
 
     step, = state["steps"]
     assert (step["source"], step["ok"]) == ("llm", False)
+    assert state["attempts"] == 1
     assert "tool 선택 LLM 실패: 다시 선택 오류" in state["failures"]
 
 
@@ -148,11 +151,98 @@ def test_fallback_goes_through_input_validation(ctx, app):
 
     step, = state["steps"]
     assert (step["source"], step["tool"], step["ok"]) == ("fallback", "detect_duplicate", False)
+    assert state["attempts"] == 1
     assert state["tools_used"] == []
     assert any("invalid_input" in reason and "body" in reason and "5000" in reason for reason in state["failures"])
     assert tool_result(state["messages"][-1])["error"]["code"] == "invalid_input"
     entry, = [entry for entry in read_jsonl(app.config["AGENT_LOG_PATH"]) if entry["node"] == "fallback"]
     assert (entry["tool"], entry["ok"]) == ("detect_duplicate", False)
+
+
+def test_rag_qa_fallback_uses_search_posts_when_rag_ask_fails(ctx, app, tmp_path):
+    ctx = replace(ctx, index_path=tmp_path / "missing")
+    request = "TCP 찾아줘"
+    state = asyncio.run(run_graph(request, None, None, None, ctx, model=None))
+
+    assert [(step["tool"], step["ok"], step["source"]) for step in state["steps"]] == [
+        ("rag_ask", False, "fallback"), ("search_posts", True, "fallback"),
+    ]
+    args = [{"question": request}, {"keyword": "TCP"}]
+    assert [step["args"] for step in state["steps"]] == args
+    assert state["tools_used"] == ["search_posts"]
+    assert state["attempts"] == 2
+    assert state["iterations"] == 0
+    assert "답변 또는 후보: 확인하지 못함" not in state["failures"]
+    assert state["answer"].splitlines()[0] == "모델을 쓸 수 없어 기본 tool(search_posts)로 대신했습니다."
+    entries = [entry for entry in read_jsonl(app.config["AGENT_LOG_PATH"]) if entry["node"] == "fallback"]
+    assert [(entry["tool"], json.loads(entry["args"]), entry["ok"]) for entry in entries] == [
+        ("rag_ask", [args[0]], False), ("search_posts", [args[1]], True),
+    ]
+    first_call, first_result, next_call, next_result = state["messages"][-4:]
+    for call_message, result_message, step in zip(
+        (first_call, next_call), (first_result, next_result), state["steps"], strict=True,
+    ):
+        assert isinstance(call_message, AIMessage) and call_message.content == ""
+        call, = call_message.tool_calls
+        assert (call["name"], call["args"]) == (step["tool"], step["args"])
+        assert tool_result(result_message)["ok"] is step["ok"]
+        assert result_message.tool_call_id == call["id"]
+
+
+def test_rag_qa_fallback_stops_after_rag_ask_success(ctx):
+    state = asyncio.run(run_graph("TCP 찾아줘", None, None, None, ctx, model=None))
+
+    step, = state["steps"]
+    assert (step["tool"], step["ok"], step["source"]) == ("rag_ask", True, "fallback")
+
+
+@pytest.mark.parametrize("selection", [
+    AIMessage(content="", invalid_tool_calls=[
+        {"id": "bad", "name": "get_post", "args": "{", "error": "JSON 오류"},
+    ]),
+    tool_calls(("bad", "get_post", {"post_id": object()})),
+], ids=["invalid_tool_calls", "non_json_args"])
+def test_no_fallback_after_invalid_only_selection(ctx, selection):
+    state, model = run(ctx, selection, RuntimeError("선택 오류"), RuntimeError("다시 선택 오류"), post_id=1)
+
+    assert len(model.calls) == 4
+    assert state["selection_failed"] is True
+    assert not state["steps"]
+    assert state["attempts"] == 1
+
+
+def test_fallback_after_self_end_then_reminder_error(ctx):
+    state, model = run(ctx, "끝", RuntimeError("다시 선택 오류"), post_id=1)
+
+    assert model.calls[-1]["input"][-1].text.startswith("[빈 칸 알림]")
+    step, = state["steps"]
+    assert (step["tool"], step["source"]) == ("get_post", "fallback")
+
+
+def test_no_fallback_when_iteration_limit_is_zero(ctx, app):
+    state = asyncio.run(run_graph("TCP 찾아줘", None, None, None, ctx, model=None, max_steps=0))
+
+    assert not state["steps"]
+    assert "최대 반복(0회)에 도달해 멈췄습니다" in state["failures"]
+    assert not any(entry["node"] == "fallback" for entry in read_jsonl(app.config["AGENT_LOG_PATH"]))
+
+
+def test_fallback_log_records_args(ctx, app):
+    draft = {"body": "프로세스 문맥 교환", "title": "제목" * 100}
+    asyncio.run(run_graph("태그 추천해줘", draft, None, None, ctx, model=None))
+
+    entry, = [entry for entry in read_jsonl(app.config["AGENT_LOG_PATH"]) if entry["node"] == "fallback"]
+    assert draft["body"] in entry["args"]
+    assert entry["args"] == json.dumps([draft], ensure_ascii=False)[:200]
+
+
+def test_fallback_reports_failure_honestly(ctx, tmp_path):
+    ctx = replace(ctx, index_path=tmp_path / "missing")
+    state = asyncio.run(run_graph("점검해줘", {"body": "프로세스"}, "check", None, ctx, model=None))
+
+    failure, = [reason for reason in state["failures"] if reason.startswith("detect_duplicate:")]
+    assert failure in state["answer"].splitlines()[-1]
+    assert state["answer"].splitlines()[0] == "모델을 쓸 수 없어 기본 tool(detect_duplicate)을 시도했지만 실패했습니다."
 
 
 @pytest.mark.parametrize(("request_text", "keyword"), [("  글?  ", "글?"), ("   ", None)])
@@ -184,6 +274,7 @@ def test_repeat_calls_are_blocked_and_count_toward_iteration_limit(ctx):
     state, model = run(ctx, *responses, request="TCP 댓글 흐름 정리해줘")
     assert len(model.calls) == 9  # Router and eight selection turns.
     assert state["iterations"] == 8
+    assert state["attempts"] == 8
     assert [step["n"] for step in state["steps"]] == list(range(1, 9))
     assert [step["ok"] for step in state["steps"]] == [True] + [False] * 7
     assert state["tools_used"] == ["get_post"]
@@ -208,6 +299,7 @@ def test_per_tool_limit_and_tools_used_order(ctx):
     assert state["tools_used"] == ["get_post", "rag_ask", "search_posts"]
     assert state["iterations"] == 1
     assert len(state["steps"]) == 7
+    assert state["attempts"] == 7
     assert state["failures"][0] == "get_post: tool 별 상한(3회) 차단: get_post"
     assert [entry["tool"] for entry in read_jsonl(ctx.tool_log_path)] == [
         "get_post", "get_post", "get_post", "search_posts",
@@ -480,6 +572,7 @@ def test_selection_keeps_llm_message_metadata(ctx):
     assert kept.additional_kwargs == {"thought_signature": "sig"}
     assert kept.response_metadata["model_name"] == "fake"
     assert [call["id"] for call in kept.tool_calls] == ["ok"]
+    assert state["attempts"] == 2
 
 
 def test_selection_keeps_thought_signature_and_metadata(ctx):

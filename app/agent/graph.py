@@ -95,6 +95,10 @@ def _wrong_target(target, actual):
     return _error("target_mismatch", f"대상 글 번호 {target}와 일치하지 않습니다 (실제: {actual})")
 
 
+def _fallback_search_keyword(request):
+    return extract_keyword(request) or request.strip()[:100]
+
+
 def _fallback_tool(state):
     intent, request = state["intent"], state["request"]
     if intent == "rag_qa":
@@ -109,7 +113,7 @@ def _fallback_tool(state):
         if title := draft.get("title"):
             args["title"] = title
         return ("suggest_tags" if intent == "writing_help" else "detect_duplicate"), args
-    keyword = extract_keyword(request) or request.strip()[:100]
+    keyword = _fallback_search_keyword(request)
     return "search_posts", {"keyword": keyword} if keyword else None
 
 
@@ -144,6 +148,7 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=8):
 
     async def select_tool(state):
         remaining = max_steps - state["iterations"]
+        attempts = state["attempts"]
         slots = _open_slots(state, ctx.min_score)
         messages, calls, failures = [], [], []
         selection = "end"
@@ -165,6 +170,7 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=8):
                 response = await model.bind_tools(tools).ainvoke([prompt, *state["messages"]])
                 selection_failed = False
                 calls, failures = _valid_calls(response)
+                attempts += len(failures)
                 if calls or not failures:
                     content = response.content
                     if failures and isinstance(content, list):
@@ -192,7 +198,7 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=8):
         _log(state, "select_tool", tools=[call["name"] for call in calls], selection=selection, reminder=remind)
         return {
             "messages": messages, "selection": selection, "selection_failed": selection_failed,
-            "reminder_pending": remind,
+            "reminder_pending": remind, "attempts": attempts,
             "reminded": state["reminded"] or remind, "recent_failures": failures,
             "failures": _new_failures(state["failures"], failures),
         }
@@ -268,6 +274,7 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=8):
             "messages": messages, "seen_calls": seen, "call_counts": counts, "unfillable": unfillable,
             "blocked_slot_tools": blocked_slot_tools,
             "steps": steps[len(state["steps"]):],
+            "attempts": state["attempts"] + len(calls),
             "tools_used": tools_used, "failures": _new_failures(state["failures"], failures),
             "recent_failures": [*state["recent_failures"], *dict.fromkeys(failures)],
         }
@@ -278,18 +285,35 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=8):
         _log(state, "run_tools", args=json.dumps([call["args"] for call in calls], ensure_ascii=False)[:200])
         return {**updates, "iterations": state["iterations"] + 1}
 
-    async def fallback(state):
-        name, args = _fallback_tool(state)
-        if args is None:
-            _log(state, "fallback", tool=name, ok=False)
-            return {"failures": _new_failures(state["failures"], ["기본 tool 을 부를 인자가 없습니다"])}
-
+    async def run_fallback_call(state, name, args):
         call = {"id": uuid4().hex, "name": name, "args": args}
         call_message = AIMessage(content="", tool_calls=[call])
         updates = await execute_calls(state, call_message.tool_calls, "fallback")
         updates["messages"].insert(0, call_message)
-        _log(state, "fallback", tool=name, ok=updates["steps"][0]["ok"])
+        _log(state, "fallback", tool=name, args=json.dumps([args], ensure_ascii=False)[:200],
+             ok=updates["steps"][0]["ok"])
         return updates
+
+    async def fallback(state):
+        name, args = _fallback_tool(state)
+        if args is None:
+            return {"failures": _new_failures(state["failures"], ["기본 tool 을 부를 인자가 없습니다"])}
+
+        updates = await run_fallback_call(state, name, args)
+        if name != "rag_ask" or updates["steps"][0]["ok"]:
+            return updates
+
+        accumulated_fields = ("messages", "steps", "failures")
+        current = {
+            **state, **updates,
+            **{field: state[field] + updates[field] for field in accumulated_fields},
+        }
+        keyword = _fallback_search_keyword(state["request"])
+        search_updates = await run_fallback_call(current, "search_posts", {"keyword": keyword})
+        return {
+            **search_updates,
+            **{field: updates[field] + search_updates[field] for field in accumulated_fields},
+        }
 
     def check_result(state):
         iterations = state["iterations"] + (state["selection"] == "invalid")
@@ -324,9 +348,13 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=8):
         failures = _new_failures(state["failures"], failures)
         merged = {**state, "failures": [*state["failures"], *failures]}
         composed = composer.compose_answer(merged, model, ctx.min_score)
-        if fallback_step := next((step for step in state["steps"] if step["source"] == "fallback"), None):
-            notice = (f"모델을 쓸 수 없어 기본 tool({fallback_step['tool']})로 대신했습니다." if fallback_step["ok"]
-                      else f"모델을 쓸 수 없어 기본 tool({fallback_step['tool']})을 시도했지만 실패했습니다.")
+        fallback_steps = [step for step in state["steps"] if step["source"] == "fallback"]
+        if fallback_steps:
+            if successful := next((step["tool"] for step in fallback_steps if step["ok"]), None):
+                notice = f"모델을 쓸 수 없어 기본 tool({successful})로 대신했습니다."
+            else:
+                names = ", ".join(step["tool"] for step in fallback_steps)
+                notice = f"모델을 쓸 수 없어 기본 tool({names})을 시도했지만 실패했습니다."
             composed["answer"] = f"{notice}\n{composed['answer']}"
         compose_failures = _new_failures(merged["failures"], composed["failures"])
         _log(state, "compose")
@@ -336,7 +364,7 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=8):
     def after_selection(state):
         if state["reminder_pending"]:
             return "다시 알림"
-        if state["selection"] == "end" and state["selection_failed"] and not state["steps"]:
+        if state["selection"] == "end" and state["selection_failed"] and state["attempts"] == 0:
             return "기본 tool"
         return {"tools": "tool 호출 있음", "invalid": "인자 오류만", "end": "끝"}[state["selection"]]
 
@@ -383,7 +411,7 @@ async def run_graph(
     state: AgentState = {
         "run_id": uuid4().hex, "request": request, "draft": draft, "mode": mode, "post_id": post_id,
         "messages": [HumanMessage(content=request)], "steps": [], "tools_used": [], "failures": [],
-        "call_counts": {}, "seen_calls": set(), "iterations": 0, "unfillable": {},
+        "call_counts": {}, "seen_calls": set(), "iterations": 0, "attempts": 0, "unfillable": {},
         "reminded": False, "selection_failed": False, "recent_failures": [],
         "result": {}, "answer": "", "model_error": model_error,
     }
