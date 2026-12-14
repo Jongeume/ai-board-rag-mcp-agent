@@ -2,61 +2,102 @@
 
 크래프톤 정글 16주차 과제. 게시글과 댓글을 PostgreSQL에 저장하고, 게시판을 근거로 질문에 답하거나 새 글 초안을 점검한다. Flask, HTML/CSS/JavaScript, PostgreSQL + pgvector, Gemini, FastMCP, LangGraph를 사용한다.
 
-## 실행
+## 로컬 실행
 
-저장소 루트에서 Docker로 PostgreSQL과 pgvector를 실행한다.
+처음 받는 사람 기준 순서다. 명령은 저장소 루트의 PowerShell 기준이다 (macOS · Linux 는 `.venv/Scripts/python` 을 `.venv/bin/python` 으로 바꾼다). 필요한 것 : Python 3.13, Docker, Gemini API 키 ([aistudio.google.com](https://aistudio.google.com) 무료 발급).
+
+### 1. PostgreSQL + pgvector 띄우기
 
 ```powershell
 docker run -d --name board-pg -e POSTGRES_USER=board -e POSTGRES_PASSWORD=board -e POSTGRES_DB=board -p 5432:5432 pgvector/pgvector:0.8.1-pg17
 ```
 
-`.env.example`을 `.env`로 복사한 뒤 `DATABASE_URL=postgresql://board:board@localhost:5432/board`와 `GEMINI_API_KEY`를 설정한다. Python 3.13으로 의존성을 설치하고 샘플 데이터를 넣은 뒤 색인 작업을 등록한다. `--reset`은 기존 글과 댓글을 삭제한다.
+- 게시판 테이블과 검색 색인(`chunks`)이 이 DB 하나에 들어간다. 다음부터는 `docker start board-pg` 로 다시 켠다.
+
+### 2. 설정 (`.env`)
+
+`.env.example` 을 `.env` 로 복사하고 두 값을 확인한다.
+
+```text
+GEMINI_API_KEY=<발급받은 키>
+DATABASE_URL=postgresql://board:board@localhost:5432/board
+```
+
+- `DATABASE_URL` 하나가 게시판과 검색 색인의 주소다. 비워 두면 위 값이 기본값이다.
+
+### 3. 의존성 설치와 스키마 생성
 
 ```powershell
 python -m venv .venv
 .venv/Scripts/python -m pip install -r requirements.txt
+.venv/Scripts/python -c "from app import create_app; create_app()"
+```
+
+- 마지막 줄은 앱을 한 번 만들어 테이블(`posts` · `comments` · `tags` · `post_tags` · `chunks` · `index_jobs`)과 `vector` 확장을 만든다. 이미 있으면 건드리지 않는다. 웹 서버를 처음 켤 때도 같은 일을 하므로 건너뛰어도 된다.
+
+### 4. seed 글 30개 넣기와 색인 작업 등록
+
+```powershell
 .venv/Scripts/python scripts/seed.py --reset
 .venv/Scripts/python scripts/build_index.py
 ```
 
-별도 터미널에서 워커를 실행한다. 워커는 대기열을 1초마다 확인한다. 지금 처리할 수 있는 작업만 처리하고 종료하려면 `--drain`을 붙인다.
+- `--reset` 은 기존 글과 댓글을 지우고 테이블을 다시 만든다. 처음이면 빼도 된다 (이미 글이 있으면 멈추고 안내한다).
+- `build_index.py` 는 임베딩을 하지 않는다. 모든 글의 색인 작업을 대기열(`index_jobs`)에 넣을 뿐이고, 실제 임베딩은 다음 단계의 워커가 한다. 다시 실행하면 전체를 다시 색인한다 (글 수만큼 임베딩 호출).
+
+### 5. 색인 워커 실행 (별도 터미널)
 
 ```powershell
 .venv/Scripts/python scripts/worker.py
 ```
 
-웹 서버를 실행한다.
+- 1초마다 대기열을 보고, 작업을 하나씩 잡아 그 글만 Gemini 로 임베딩해 `chunks` 를 바꾼다. 켜 둔 채로 두면 새 글 · 댓글이 자동으로 검색에 반영된다.
+- 지금 처리할 수 있는 작업만 처리하고 끝내려면 `--drain`, 하나만 처리하려면 `--once`.
+- 429 · 타임아웃 같은 일시 오류는 2 · 4 · 8 · 16 · 32초 간격으로 최대 5번 다시 시도한다. 키 없음 같은 영구 오류는 바로 실패로 기록한다.
+
+### 6. 웹 서버 실행
 
 ```powershell
 .venv/Scripts/python run.py
 ```
 
-기본 주소는 `http://127.0.0.1:5000`이다. 워커가 실행 중이면 새 글과 댓글이 자동으로 검색에 반영된다.
-‘AI로 점검’의 ‘아직 색인 중인 글 N개’는 색인이 없거나 최근 변경이 색인에 아직 반영되지 않은 글의 수다.
-이 중 대기 또는 실행 중인 색인 작업이 없고 영구 실패한 작업이 하나라도 있는 글은 ‘색인 실패 N개’로 따로 표시된다. 댓글을 달거나 `scripts/build_index.py`를 다시 실행하면 색인 중으로 돌아간다.
-작업이 없는 색인 대기 글은 ‘아직 색인 중’에 포함되며 `scripts/build_index.py`로 작업을 등록할 수 있다.
-`scripts/build_index.py`는 모든 글의 작업을 등록하므로 다시 실행하면 전체를 재색인한다(글 수만큼 임베딩 호출).
+- 주소 `http://127.0.0.1:5000`. 글쓰기 화면(`/new`)의 **AI로 점검** 이 통합 시나리오다.
+- ‘아직 색인 중인 글 N개’ 는 색인이 없거나 최근 변경이 아직 반영되지 않은 글 수다. 그중 대기 · 실행 중 작업이 없고 영구 실패한 작업이 있는 글은 ‘색인 실패 N개’ 로 따로 보인다. 댓글을 달거나 `build_index.py` 를 다시 돌리면 색인 중으로 돌아간다.
+- PostgreSQL 이 꺼져 있으면 API 는 503 과 “데이터베이스에 연결할 수 없습니다” 안내를 돌려준다.
+
+### 7. 테스트
+
+```powershell
+.venv/Scripts/python -m pip install ruff==0.17.7
+.venv/Scripts/python -m ruff check .
+.venv/Scripts/python -m pytest -m "not integration"   # 단위 : DB 없이
+node --test tests/test_new_check.js                     # 화면 JS 단위
+.venv/Scripts/python -m pytest                          # 전체 : 1번의 PostgreSQL 이 켜져 있어야 함
+```
+
+- 단위 묶음은 DB · Gemini 없이 돈다. Gemini 는 테스트 전체에서 `tests/fakes.py` 의 가짜로 대신하고, 실제 호출은 막혀 있다.
+- 전체(통합 포함)는 `TEST_DATABASE_URL` (기본 `postgresql://board:board@localhost:5432/board_test`) 을 쓴다. `board_test` 가 없으면 첫 실행 때 만들고, 테스트마다 임시 스키마를 만들었다 지운다.
+- `integration` 표시 : PostgreSQL 이 필요하거나 서브프로세스를 띄우는 테스트 (`pg_server` 고정물을 쓰면 자동으로 붙는다).
+
+### 환경 변수
 
 | 환경 변수 | 기본값과 용도 |
 | --- | --- |
 | `GEMINI_API_KEY` | 요약, 임베딩, 답변 생성, Agent의 LLM 단계에 사용 |
 | `GEMINI_MODEL` | `gemini-3.1-flash-lite`, 요약 및 답변 모델 |
-| `GEMINI_EMBED_MODEL` | `gemini-embedding-001`, 색인과 질의 임베딩 모델 |
+| `GEMINI_EMBED_MODEL` | `gemini-embedding-001`, 색인과 질의 임베딩 모델 (바꾸면 `build_index.py` 로 전체 재색인) |
 | `DATABASE_URL` | `postgresql://board:board@localhost:5432/board`, 게시판과 검색 색인 DB |
 | `RAG_MIN_SCORE` | `0.67`, RAG 근거와 초안 관련 글의 최소 점수 |
 | `DUP_HIGH` / `DUP_MEDIUM` | `0.85` / `0.70`, 초안 중복 수준 문턱 |
 | `TOOL_LOG_PATH` / `AGENT_LOG_PATH` | `data/logs/tool_calls.jsonl` / `data/logs/agent_runs.jsonl` |
 
-DB 없이 빠른 테스트를 실행하거나, 같은 Docker 컨테이너를 띄운 상태에서 전체 테스트를 실행한다.
+### CI
 
-```powershell
-.venv/Scripts/python -m pytest -m "not integration"
-.venv/Scripts/python -m pytest
-```
-
-전체 테스트는 `TEST_DATABASE_URL`의 기본값인 `postgresql://board:board@localhost:5432/board_test`를 사용한다. `board_test`가 없으면 첫 실행 때 자동 생성한다. 연결 주소를 바꾸려면 pytest 실행 전에 셸에서 `TEST_DATABASE_URL`을 설정한다. Ruff를 로컬에서 쓰려면 `.venv/Scripts/python -m pip install ruff==0.17.7`로 CI와 같은 버전을 설치한다.
-
-dev 대상 PR 에 `full-checks` 라벨을 붙이면 전체 테스트 job 이 돈다 (main 대상 PR 은 항상).
+| 워크플로 | 언제 | 하는 일 |
+| --- | --- | --- |
+| `quick-checks` | `dev` 대상 PR | ruff, 단위 테스트, `node --test` |
+| `full-checks` | `main` 대상 PR · `main` push · PR 에 `full-checks` 라벨 · 수동 | PostgreSQL + pgvector 서비스 컨테이너에서 전체 테스트 |
+| `smoke` | 수동 · PR 에 `real-smoke` 라벨 | 저장소 시크릿 `GEMINI_API_KEY` 로 seed 30개 색인 → `scripts/agent_smoke.py` 로 `check_draft` · `rag_qa` · `thread_summary` 1회씩 → 로그를 `smoke-logs` artifact 로 (로그에 키가 있으면 실패) |
 
 ## 화면과 API
 
