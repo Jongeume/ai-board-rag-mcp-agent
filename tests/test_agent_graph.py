@@ -8,6 +8,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.graph.state import CompiledStateGraph
 
 from app import llm
+from app.agent import graph
 from app.agent.graph import build_graph, run_graph
 from app.agent.slots import empty_slots
 from app.mcp import registry
@@ -613,6 +614,32 @@ def test_selection_drops_positional_signatures_when_first_call_is_filtered(ctx, 
     assert not kept.invalid_tool_calls
     assert kept.content == [text]
     assert kept.additional_kwargs == signatures
+
+
+def test_tool_arg_depth_limit_is_exact():
+    def nested(depth):
+        extra = None
+        for _ in range(depth - 1):
+            extra = {"extra": extra}
+        return {"post_id": 1, "extra": extra}
+
+    limit = graph.MAX_TOOL_ARG_DEPTH
+    response = tool_calls(
+        ("a", "get_post", nested(limit)),
+        ("b", "get_post", nested(limit + 1)),
+    )
+
+    calls, failures = graph._valid_calls(response)
+
+    assert [call["id"] for call in calls] == ["a"]
+    assert failures == ["tool 선택 LLM 실패 (get_post): 인자 중첩이 32단을 넘습니다"]
+
+
+def test_tool_arg_depth_stops_on_cycles():
+    args = {}
+    args["extra"] = args
+
+    assert graph._arg_depth(args, 32) == 33
 
 
 @pytest.mark.parametrize("extra", [
