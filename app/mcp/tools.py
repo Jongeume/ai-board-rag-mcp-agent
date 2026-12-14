@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from pydantic_core import PydanticCustomError
 
 from app import db, repo, summary
-from app.rag import store
+from app.rag import jobs, store
 
 
 if TYPE_CHECKING:
@@ -80,7 +80,7 @@ class PostNotFoundError(Exception):
 
 
 def search_posts(inputs: SearchPostsInput, ctx: ToolContext) -> list[dict]:
-    with closing(db.connect(ctx.db_path)) as conn:
+    with closing(db.connect(ctx.database_url)) as conn:
         posts = repo.list_posts_full(conn)
 
     keyword = (inputs.keyword or "").casefold()
@@ -103,7 +103,7 @@ def search_posts(inputs: SearchPostsInput, ctx: ToolContext) -> list[dict]:
 
 
 def get_post(inputs: GetPostInput, ctx: ToolContext) -> dict:
-    with closing(db.connect(ctx.db_path)) as conn:
+    with closing(db.connect(ctx.database_url)) as conn:
         post = repo.get_post(conn, inputs.post_id)
     if post is None:
         raise PostNotFoundError("게시글을 찾을 수 없습니다")
@@ -118,12 +118,12 @@ def summarize_thread(inputs: GetPostInput, ctx: ToolContext) -> dict:
 
 def _search_draft(text: str, ctx: ToolContext, k: int = 5) -> list[dict]:
     vector = ctx.embed([text], "query")[0]
-    return store.search(ctx.index_path, vector, k=k)
+    return store.search(ctx.database_url, vector, k=k)
 
 
 def suggest_tags(inputs: SuggestTagsInput, ctx: ToolContext) -> dict:
     hits = _search_draft(inputs.text, ctx)
-    with closing(db.connect(ctx.db_path)) as conn:
+    with closing(db.connect(ctx.database_url)) as conn:
         posts = repo.list_posts(conn)
 
     draft = inputs.text.casefold()
@@ -138,9 +138,12 @@ def suggest_tags(inputs: SuggestTagsInput, ctx: ToolContext) -> dict:
 
 
 def detect_duplicate(inputs: DetectDuplicateInput, ctx: ToolContext) -> dict:
+    with closing(db.connect(ctx.database_url)) as conn:
+        pending, failed = jobs.index_counts(conn)
+    counts = {"pending_index_count": pending, "failed_index_count": failed}
     hits = _search_draft(inputs.text, ctx, k=inputs.k)
     if not hits:
-        return {"level": "low", "top_score": 0.0, "candidates": []}
+        return {"level": "low", "top_score": 0.0, "candidates": [], **counts}
 
     top_score = hits[0]["score"]
     if top_score >= ctx.dup_high:
@@ -151,7 +154,7 @@ def detect_duplicate(inputs: DetectDuplicateInput, ctx: ToolContext) -> dict:
         level = "low"
     fields = ("post_id", "title", "score")
     candidates = [{field: hit[field] for field in fields} for hit in hits]
-    return {"level": level, "top_score": top_score, "candidates": candidates}
+    return {"level": level, "top_score": top_score, "candidates": candidates, **counts}
 
 
 TOOL_DEFINITIONS = (

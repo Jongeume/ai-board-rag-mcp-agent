@@ -1,6 +1,11 @@
 import app.posts as posts_mod
+import pytest
+
 from app.db import connect
 from app.repo import create_post
+
+
+pytestmark = pytest.mark.integration
 
 
 def test_create_then_detail(client):
@@ -12,8 +17,8 @@ def test_create_then_detail(client):
     assert client.get(f"/api/posts/{p['id']}").get_json()["body"] == "본문"
 
 
-def test_list_is_newest_first_with_fields(client, db_path):
-    conn = connect(str(db_path))
+def test_list_is_newest_first_with_fields(client, pg_url):
+    conn = connect(pg_url)
     old = create_post(conn, "old", "b", "a", [], created_at="2026-12-01T09:00:00")
     tie1 = create_post(conn, "tie1", "b", "a", [], created_at="2026-12-02T09:00:00")
     tie2 = create_post(conn, "tie2", "b", "a", [], created_at="2026-12-02T09:00:00")

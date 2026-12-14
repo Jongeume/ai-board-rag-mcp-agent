@@ -5,6 +5,7 @@ import pytest
 from app import llm
 from app.agent import chat_model
 from app.rag import embeddings
+from tests import fakes
 from tests.fakes import FAKE_VOCAB, fake_embed, fake_generate_factory
 
 
@@ -18,8 +19,20 @@ def test_fake_embed_is_deterministic_and_normalized():
     norm = math.hypot(2, 1, 0.1)
     assert vectors[0][FAKE_VOCAB.index("문맥")] == pytest.approx(2 / norm)
     assert vectors[0][FAKE_VOCAB.index("교환")] == pytest.approx(1 / norm)
-    assert vectors[0][-1] == pytest.approx(0.1 / norm)
-    assert vectors[1] == vectors[2] == [0.0] * len(FAKE_VOCAB) + [1.0]
+    assert vectors[0][len(FAKE_VOCAB)] == pytest.approx(0.1 / norm)
+    padding = [0.0] * (768 - len(FAKE_VOCAB) - 1)
+    assert vectors[0][len(FAKE_VOCAB) + 1:] == padding
+    assert vectors[1] == vectors[2] == [0.0] * len(FAKE_VOCAB) + [1.0] + padding
+
+
+def test_hash_embed_is_deterministic_and_normalized():
+    texts = ["문맥 교환", "검색 청크", "가", ""]
+    vectors = fakes.hash_embed(texts, "document")
+
+    assert fakes.hash_embed(texts, "query") == vectors
+    assert all(len(vector) == 768 for vector in vectors)
+    assert len({tuple(vector) for vector in vectors}) == len(texts)
+    assert [math.hypot(*vector) for vector in vectors] == pytest.approx([1.0] * len(texts))
 
 
 def test_conftest_blocks_real_gemini_calls():

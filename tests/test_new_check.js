@@ -91,3 +91,43 @@ test("the draft check displays failed steps and clears them when none remain", a
   await check.click();
   assert.equal(failureLine.textContent, "");
 });
+
+for (const pendingIndexCount of [3, 0, null]) {
+  test(`the draft check displays pending indexing only for a positive count (${pendingIndexCount})`, async () => {
+    const { item } = setupPage(async () => ({
+      result: { duplicate: { level: "low", top_score: 0 }, pending_index_count: pendingIndexCount },
+      tools_used: [],
+      failures: [],
+    }));
+
+    await item("ai-check-btn").click();
+    const text = item("ai-check-duplicate").textContent;
+    if (pendingIndexCount === 3) {
+      assert.match(text, / · 아직 색인 중인 글 3개$/);
+    } else {
+      assert.doesNotMatch(text, /아직 색인 중인 글/);
+    }
+  });
+}
+
+for (const [failedIndexCount, pendingIndexCount, suffix] of [
+  [2, 0, " · 색인 실패 2개"],
+  [2, 3, " · 아직 색인 중인 글 3개 · 색인 실패 2개"],
+  [0, 0, ""],
+  [null, 0, ""],
+]) {
+  test(`the draft check displays failed indexing only for a positive count (${failedIndexCount}, ${pendingIndexCount})`, async () => {
+    const { item } = setupPage(async () => ({
+      result: {
+        duplicate: { level: "low", top_score: 0 },
+        pending_index_count: pendingIndexCount,
+        failed_index_count: failedIndexCount,
+      },
+      tools_used: [],
+      failures: [],
+    }));
+
+    await item("ai-check-btn").click();
+    assert.equal(item("ai-check-duplicate").textContent, `중복 가능성 : low (점수 0.000)${suffix}`);
+  });
+}

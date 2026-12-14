@@ -1,0 +1,21 @@
+{"run_id": "9acb3c19de0d4624bed11648a290c127", "ts": "2026-12-14T14:22:56", "node": "classify", "kind": "node", "request": "프로세스와 스레드 차이를 공부했는데 문맥 교환 비용이 아직 헷갈립니다.\n이 질문을 게시판에 올려도 될까요?", "intent": "check_draft", "route_source": "mode"}
+{"run_id": "9acb3c19de0d4624bed11648a290c127", "ts": "2026-12-14T14:22:57", "node": "select_tool", "kind": "node", "tools": ["detect_duplicate", "suggest_tags"], "selection": "tools", "reminder": false}
+{"run_id": "9acb3c19de0d4624bed11648a290c127", "ts": "2026-12-14T14:23:00", "node": "run_tools", "kind": "node", "args": "[{\"body\": \"프로세스와 스레드 차이를 공부했는데 문맥 교환 비용이 아직 헷갈립니다.\\n이 질문을 게시판에 올려도 될까요?\"}, {\"body\": \"프로세스와 스레드 차이를 공부했는데 문맥 교환 비용이 아직 헷갈립니다.\\n이 질문을 게시판에 올려도 될까요?\"}]"}
+{"run_id": "9acb3c19de0d4624bed11648a290c127", "ts": "2026-12-14T14:23:00", "node": "check_result", "kind": "node", "iterations": 1}
+{"run_id": "9acb3c19de0d4624bed11648a290c127", "ts": "2026-12-14T14:23:01", "node": "select_tool", "kind": "node", "tools": ["get_post", "get_post"], "selection": "tools", "reminder": false}
+{"run_id": "9acb3c19de0d4624bed11648a290c127", "ts": "2026-12-14T14:23:01", "node": "run_tools", "kind": "node", "args": "[{\"post_id\": 1}, {\"post_id\": 15}]"}
+{"run_id": "9acb3c19de0d4624bed11648a290c127", "ts": "2026-12-14T14:23:01", "node": "check_result", "kind": "node", "iterations": 2}
+{"run_id": "9acb3c19de0d4624bed11648a290c127", "ts": "2026-12-14T14:23:02", "node": "compose", "kind": "node"}
+{"run_id": "9acb3c19de0d4624bed11648a290c127", "ts": "2026-12-14T14:23:02", "node": "compose", "kind": "final", "intent": "check_draft", "route_source": "mode", "tools_used": ["detect_duplicate", "suggest_tags", "get_post"], "failures": [], "iterations": 2, "empty_slots": []}
+{"run_id": "eb77b9a2aa9b4423924efb22442f2d32", "ts": "2026-12-14T14:23:04", "node": "classify", "kind": "node", "request": "프로세스와 스레드 차이를 설명한 글을 찾아줘", "intent": "rag_qa", "route_source": "llm"}
+{"run_id": "eb77b9a2aa9b4423924efb22442f2d32", "ts": "2026-12-14T14:23:05", "node": "select_tool", "kind": "node", "tools": ["rag_ask"], "selection": "tools", "reminder": false}
+{"run_id": "eb77b9a2aa9b4423924efb22442f2d32", "ts": "2026-12-14T14:23:08", "node": "run_tools", "kind": "node", "args": "[{\"question\": \"프로세스와 스레드의 차이\"}]"}
+{"run_id": "eb77b9a2aa9b4423924efb22442f2d32", "ts": "2026-12-14T14:23:08", "node": "check_result", "kind": "node", "iterations": 1}
+{"run_id": "eb77b9a2aa9b4423924efb22442f2d32", "ts": "2026-12-14T14:23:08", "node": "compose", "kind": "node"}
+{"run_id": "eb77b9a2aa9b4423924efb22442f2d32", "ts": "2026-12-14T14:23:08", "node": "compose", "kind": "final", "intent": "rag_qa", "route_source": "llm", "tools_used": ["rag_ask"], "failures": [], "iterations": 1, "empty_slots": []}
+{"run_id": "c0d68c50a30c411db503d6d3d1e8626e", "ts": "2026-12-14T14:23:10", "node": "classify", "kind": "node", "request": "#1 글 댓글 흐름을 정리해줘", "intent": "thread_summary", "route_source": "llm"}
+{"run_id": "c0d68c50a30c411db503d6d3d1e8626e", "ts": "2026-12-14T14:23:10", "node": "select_tool", "kind": "node", "tools": ["get_post", "summarize_thread"], "selection": "tools", "reminder": false}
+{"run_id": "c0d68c50a30c411db503d6d3d1e8626e", "ts": "2026-12-14T14:23:12", "node": "run_tools", "kind": "node", "args": "[{\"post_id\": 1}, {\"post_id\": 1}]"}
+{"run_id": "c0d68c50a30c411db503d6d3d1e8626e", "ts": "2026-12-14T14:23:12", "node": "check_result", "kind": "node", "iterations": 1}
+{"run_id": "c0d68c50a30c411db503d6d3d1e8626e", "ts": "2026-12-14T14:23:12", "node": "compose", "kind": "node"}
+{"run_id": "c0d68c50a30c411db503d6d3d1e8626e", "ts": "2026-12-14T14:23:12", "node": "compose", "kind": "final", "intent": "thread_summary", "route_source": "llm", "tools_used": ["get_post", "summarize_thread"], "failures": [], "iterations": 1, "empty_slots": []}

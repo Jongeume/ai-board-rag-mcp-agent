@@ -1,0 +1,9 @@
+extend-exclude = [".venv", "data", "instance", "pytest-cache-files-*"]
+
+[lint]
+select = ["E4", "E7", "E9", "F"]
+
+[lint.per-file-ignores]
+# Preserve the existing test statements and helper.
+"tests/test_db.py" = ["E702"]
+"tests/test_export.py" = ["E731"]

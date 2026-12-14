@@ -1,0 +1,86 @@
+name: smoke
+
+on:
+  pull_request:
+    branches: [main, dev]
+    types: [opened, synchronize, reopened, labeled]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    name: smoke
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'real-smoke')
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.1-pg17
+        env:
+          POSTGRES_USER: board
+          POSTGRES_PASSWORD: board
+          POSTGRES_DB: board
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U board"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://board:board@localhost:5432/board
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Check Gemini API key
+        run: |
+          if [[ -z "$GEMINI_API_KEY" ]]; then
+            echo "::error::GEMINI_API_KEY가 설정되지 않았습니다"
+            exit 1
+          fi
+      - run: python scripts/seed.py
+      - run: python scripts/build_index.py
+      - run: python scripts/worker.py --drain
+      - name: Verify index
+        run: >-
+          python -c "import os, psycopg;
+          conn = psycopg.connect(os.environ['DATABASE_URL'], connect_timeout=5);
+          counts = conn.execute(\"SELECT (SELECT count(DISTINCT post_id) FROM chunks),
+          (SELECT count(*) FROM index_jobs WHERE status = 'failed')\").fetchone();
+          conn.close();
+          print(f'Indexed posts: {counts[0]}, failed index jobs: {counts[1]} (expected 30 and 0)');
+          raise SystemExit(counts != (30, 0))"
+      - run: python scripts/agent_smoke.py --out smoke-out
+      - name: Check logs for the API key
+        id: check-logs
+        if: always()
+        run: |
+          if [[ ! -d smoke-out ]]; then
+            exit 0
+          fi
+          if grep -rqF -- "$GEMINI_API_KEY" smoke-out; then
+            echo "::error::로그에 키가 있습니다"
+            exit 1
+          elif [[ $? -ne 1 ]]; then
+            echo "::error::로그를 검사하지 못했습니다"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.check-logs.outcome == 'success'
+        with:
+          name: smoke-logs
+          path: smoke-out

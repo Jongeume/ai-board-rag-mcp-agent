@@ -1,5 +1,3 @@
-from pathlib import Path
-
 from app.rag import store
 
 
@@ -11,14 +9,14 @@ MAX_CONTEXT_CHARS = 4000
 
 def answer_question(
     question: str,
-    index_path: str | Path,
+    database_url: str,
     embed,
     generate,
-    k: int = 5,
     min_score: float = MIN_SCORE,
+    k: int = 5,
 ) -> dict:
     vector, = embed([question], "query")
-    hits = store.search(index_path, vector, k=k)
+    hits = store.search(database_url, vector, k=k)
     context = []
     context_length = 0
     sources = []

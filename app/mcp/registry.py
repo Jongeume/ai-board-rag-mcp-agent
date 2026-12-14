@@ -21,8 +21,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class ToolContext:
-    db_path: str
-    index_path: str | Path
+    database_url: str
     tool_log_path: str | Path
     embed: Callable[[list[str], str], list[list[float]]]
     generate: Callable[[str], str]
@@ -42,7 +41,7 @@ class ToolSpec:
 _TOOLS = {definition[0]: ToolSpec(*definition) for definition in tools.TOOL_DEFINITIONS}
 
 
-def _context_from_settings(settings: Mapping, db_path: str) -> ToolContext:
+def _context_from_settings(settings: Mapping, database_url: str) -> ToolContext:
     def path(key: str) -> str:
         value = str(settings.get(key) or "").strip() or _AI_DEFAULTS[key]
         return db.resolve_repo_path(value)
@@ -56,8 +55,7 @@ def _context_from_settings(settings: Mapping, db_path: str) -> ToolContext:
         return value if math.isfinite(value) else default
 
     return ToolContext(
-        db_path=db_path,
-        index_path=path("RAG_INDEX_PATH"),
+        database_url=database_url,
         tool_log_path=path("TOOL_LOG_PATH"),
         embed=lambda texts, task: embeddings.embed_texts(texts, task),
         generate=lambda prompt: llm.generate(prompt),
@@ -68,13 +66,12 @@ def _context_from_settings(settings: Mapping, db_path: str) -> ToolContext:
 
 
 def context_from_app(app: Flask) -> ToolContext:
-    value = str(app.config.get("DATABASE") or "").strip()
-    db_path = db.resolve_repo_path(value) if value else db.default_db_path()
-    return _context_from_settings(app.config, db_path)
+    value = str(app.config.get("DATABASE_URL") or "").strip()
+    return _context_from_settings(app.config, value or db.default_database_url())
 
 
 def context_from_env() -> ToolContext:
-    return _context_from_settings(os.environ, db.default_db_path())
+    return _context_from_settings(os.environ, db.default_database_url())
 
 
 def list_tools() -> list[dict]:

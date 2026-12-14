@@ -4,8 +4,8 @@ from app.agent import chat_model, graph
 from app.agent.state import NO_CHAT_MODEL
 
 
-def run_request(request, draft, mode, post_id, ctx, model=None, max_steps=6) -> dict:
-    """Agent 를 한 번 돌려 API 결과 dict 를 돌려준다 (모델을 못 만들면 규칙으로 끝낸다)."""
+def run_request(request, draft, mode, post_id, ctx, model=None, max_steps=8) -> dict:
+    """Agent 를 한 번 돌려 API 결과 dict 를 돌려준다 (모델을 못 만들면 확인하지 못한 출력 칸을 보고한다)."""
     model_error = NO_CHAT_MODEL
     if model is None:
         try:
