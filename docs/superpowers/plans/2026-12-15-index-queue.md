@@ -254,3 +254,20 @@ Tests: `tests/test_retry.py`, `tests/test_index_jobs.py`, `tests/test_mcp_tools.
 - [ ] **Step 2: 구현** — 위대로.
 - [ ] **Step 3: 통과 확인** — Task 6 Step 3 과 같음.
 - [ ] **Step 4: 커밋** (Claude) — `fix: 살아 있는 작업이 있는 글은 색인 실패로 세지 않음, build_index 는 다시 등록한 실패 수를 출력`
+
+### Task 8: 실패 정의를 id 순서와 무관하게 (fix-1 2차 검증 중간)
+
+근거 : `.ai/runs/index-queue/fix-1/verify-opus-2.md`. Task 7 의 `test_index_counts_edge_cases` 마지막 블록(최신 done "새 작업으로 넘김" → pending)은 지휘 실수로 틀린 정답이었다 — 이 Task 에서 고친다.
+
+**Files:** Modify `app/rag/jobs.py` (`index_counts`), `README.md` (색인 실패 줄), `docs/superpowers/specs/2026-12-14-v2-design.md` (1.3 "구현 정리" 줄 — Claude 가 고침), Tests `tests/test_index_jobs.py`, `tests/test_worker.py` (marker), `tests/test_worker_concurrency.py`
+
+- 실패 글 : 색인 대기 글 중 **`pending` · `running` 작업이 없고, `failed` 작업이 하나라도 있는** 글 (id 순서를 보지 않는다). 나머지 색인 대기 글은 pending (작업이 없는 글 포함 — `build_index.py` 로 다시 등록).
+- `test_index_counts_edge_cases` 의 "최신 done '새 작업으로 넘김' + 앞 작업 failed · 살아 있는 작업 없음" 단언은 `(0, 1)` 로 고친다. 다른 블록은 그대로.
+- MagicMock 만 쓰는 `test_build_index_output_uses_counts_on_both_sides_of_enqueue` 의 integration marker 를 뺀다 (DB 없음 → 단위).
+
+- [ ] **Step 1: 테스트**
+  - `test_retry_and_yield_then_failure_counts_as_failed` (`tests/test_worker_concurrency.py`, integration) : 반례 재현 — 낡은 글 P, 워커 X 가 작업 A 를 잡고 embed 안에서 멈춤 → 댓글로 작업 B pending → 워커 Y 가 B 를 잡고 embed 안에서 멈춤 → X 의 embed 가 429 (RetryInfo 없음) → X 결과 `"retry"` (A pending) → Y 의 embed 가 429 → Y 결과 `"yielded"` (B done) → 가짜 시계로 A 를 영구 오류(ClientError 400)로 처리 → `"failed"`. 이때 `index_counts == (0, 1)`. 이어서 댓글 → `(1, 0)`. 모든 기다림 10초 상한.
+  - `test_index_counts_edge_cases` 마지막 블록 `(0, 1)` 로 교정.
+- [ ] **Step 2: 구현** — 위대로.
+- [ ] **Step 3: 통과 확인** — Task 6 Step 3 과 같음.
+- [ ] **Step 4: 커밋** (Claude) — `fix: 색인 실패 판정을 작업 id 순서와 무관하게 (살아 있는 작업 없음 + 실패 작업 있음)`
