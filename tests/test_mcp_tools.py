@@ -1,6 +1,6 @@
 import json
 from contextlib import closing
-from dataclasses import replace
+from dataclasses import fields, replace
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import Mock
@@ -9,11 +9,17 @@ import pytest
 
 from app import db, llm, repo, summary
 from app.mcp import tools
-from app.mcp.registry import call_tool, context_from_app, context_from_env, list_tools
+from app.mcp.registry import ToolContext, call_tool, context_from_app, context_from_env, list_tools
 from app.rag import embeddings, store
 from app.rag.worker import Worker
 from tests import fakes
 from tests.fakes import SAMPLE_POSTS, fake_embed, make_index, seed_sample_posts
+
+
+def test_tool_context_has_single_database_url():
+    names = {field.name for field in fields(ToolContext)}
+    assert "database_url" in names
+    assert names.isdisjoint(f"{prefix}_path" for prefix in ("db", "index"))
 
 
 @pytest.fixture
@@ -23,8 +29,8 @@ def ctx(app):
 
 @pytest.fixture
 def indexed_ctx(ctx):
-    seed_sample_posts(ctx.db_path)
-    make_index(SAMPLE_POSTS, ctx.index_path)
+    seed_sample_posts(ctx.database_url)
+    make_index(SAMPLE_POSTS, ctx.database_url)
     return replace(ctx, embed=fake_embed, generate=Mock(side_effect=AssertionError("생성 호출 금지")))
 
 
@@ -181,7 +187,7 @@ def test_suggest_tags_boosts_existing_names_in_draft(indexed_ctx, args):
 
 
 def test_suggest_tags_sums_scores_and_filters_tags_missing_from_db(ctx, monkeypatch):
-    seed_sample_posts(ctx.db_path)
+    seed_sample_posts(ctx.database_url)
     hits = [
         {"score": 0.8, "tags": ["TCP", "삭제된 태그"]},
         {"score": 0.6, "tags": ["청크"]},
@@ -196,12 +202,12 @@ def test_suggest_tags_sums_scores_and_filters_tags_missing_from_db(ctx, monkeypa
         "ok": True, "result": {"tags": ["청크", "TCP"]},
     }
     embed.assert_called_once_with([args["body"]], "query")
-    assert search.call_args.args[0] == ctx.index_path
+    assert search.call_args.args[0] == ctx.database_url
 
 
 @pytest.mark.parametrize("name", ["suggest_tags", "detect_duplicate"])
 def test_draft_tools_report_missing_index(ctx, name):
-    seed_sample_posts(ctx.db_path)
+    seed_sample_posts(ctx.database_url)
     assert call_tool(name, {"body": "초안"}, replace(ctx, embed=fake_embed)) == {
         "ok": False,
         "error": {
@@ -209,7 +215,6 @@ def test_draft_tools_report_missing_index(ctx, name):
             "message": "검색 색인이 없습니다. scripts/build_index.py 를 먼저 실행하세요",
         },
     }
-    assert not Path(ctx.index_path).exists()
 
 
 @pytest.mark.integration
@@ -237,8 +242,8 @@ def test_detect_duplicate_rates_unrelated_body_low(indexed_ctx):
 @pytest.mark.parametrize("posts", [SAMPLE_POSTS, []], ids=["with-candidates", "empty-index"])
 def test_detect_duplicate_reports_pending_index_count(ctx, posts):
     if posts:
-        seed_sample_posts(ctx.db_path)
-    make_index(posts, ctx.index_path)
+        seed_sample_posts(ctx.database_url)
+    make_index(posts, ctx.database_url)
     response = call_tool(
         "detect_duplicate", {"body": SAMPLE_POSTS[0]["body"]}, replace(ctx, embed=fake_embed),
     )
@@ -249,7 +254,7 @@ def test_detect_duplicate_reports_pending_index_count(ctx, posts):
 
 @pytest.mark.integration
 def test_detect_duplicate_reports_real_pending_count(indexed_ctx):
-    with closing(db.connect(indexed_ctx.db_path)) as conn:
+    with closing(db.connect(indexed_ctx.database_url)) as conn:
         repo.create_post(conn, "색인 전 글 하나", "본문", "작성자", [])
         repo.create_post(conn, "색인 전 글 둘", "본문", "작성자", [])
 
@@ -260,11 +265,11 @@ def test_detect_duplicate_reports_real_pending_count(indexed_ctx):
 
 @pytest.mark.integration
 def test_detect_duplicate_reports_failed_index_count(ctx):
-    seed_sample_posts(ctx.db_path)
-    fakes.drain(ctx.db_path)
-    with closing(db.connect(ctx.db_path)) as conn:
+    seed_sample_posts(ctx.database_url)
+    fakes.drain(ctx.database_url)
+    with closing(db.connect(ctx.database_url)) as conn:
         repo.create_post(conn, "색인에 실패할 글", "본문", "작성자", [])
-    assert Worker(ctx.db_path, embed=embeddings.embed_texts).run_once() == "failed"
+    assert Worker(ctx.database_url, embed=embeddings.embed_texts).run_once() == "failed"
 
     response = call_tool(
         "detect_duplicate", {"body": SAMPLE_POSTS[0]["body"]}, replace(ctx, embed=fake_embed),
@@ -295,12 +300,12 @@ def test_detect_duplicate_uses_context_thresholds_and_searches_full_draft(
         },
     }
     embed.assert_called_once_with(["초안 제목\n\n초안 본문"], "query")
-    search.assert_called_once_with(ctx.index_path, [1.0], k=5)
+    search.assert_called_once_with(ctx.database_url, [1.0], k=5)
 
 
 @pytest.mark.integration
 def test_detect_duplicate_rates_empty_index_low(ctx):
-    make_index([], ctx.index_path)
+    make_index([], ctx.database_url)
     assert call_tool("detect_duplicate", {"body": "초안"}, replace(ctx, embed=fake_embed)) == {
         "ok": True,
         "result": {
@@ -386,16 +391,15 @@ def test_list_tools_exposes_model_schemas():
 def test_context_helpers_agree_on_defaults(app, tmp_path, monkeypatch, empty):
     monkeypatch.setattr(db, "REPO_ROOT", tmp_path)
     settings = {
-        "DATABASE_URL": empty, "RAG_INDEX_PATH": empty, "TOOL_LOG_PATH": empty,
+        "DATABASE_URL": empty, "TOOL_LOG_PATH": empty,
         "RAG_MIN_SCORE": empty, "DUP_HIGH": empty, "DUP_MEDIUM": empty,
     }
     for key, value in settings.items():
         monkeypatch.setenv(key, value)
-    app.config.update(settings, DATABASE=empty)
+    app.config.update(settings)
 
     for ctx in (context_from_app(app), context_from_env()):
-        assert ctx.db_path == db.DEFAULT_DATABASE_URL
-        assert ctx.index_path == ctx.db_path
+        assert ctx.database_url == db.DEFAULT_DATABASE_URL
         assert Path(ctx.tool_log_path) == tmp_path / "data" / "logs" / "tool_calls.jsonl"
         assert (ctx.min_score, ctx.dup_high, ctx.dup_medium) == (0.67, 0.85, 0.70)
     assert not (tmp_path / "data").exists()
@@ -403,26 +407,22 @@ def test_context_helpers_agree_on_defaults(app, tmp_path, monkeypatch, empty):
 
 def test_context_helpers_resolve_overrides_and_use_late_ai_bindings(app, tmp_path, monkeypatch):
     monkeypatch.setattr(db, "REPO_ROOT", tmp_path)
-    index_url = "postgresql://board:board@localhost/index"
+    url = "postgresql://board:board@localhost/custom"
     settings = {
-        "RAG_INDEX_PATH": index_url, "TOOL_LOG_PATH": "custom/logs/calls.jsonl",
+        "DATABASE_URL": url, "TOOL_LOG_PATH": "custom/logs/calls.jsonl",
         "RAG_MIN_SCORE": "0.6", "DUP_HIGH": "0.9", "DUP_MEDIUM": "0.8",
     }
     for key, value in settings.items():
         monkeypatch.setenv(key, value)
-    url = "postgresql://board:board@localhost/custom"
-    monkeypatch.setenv("DATABASE_URL", url)
-    app.config.update(settings, DATABASE=url)
+    app.config.update(settings)
     contexts = (context_from_app(app), context_from_env())
-    assert contexts[0].index_path == index_url
-    assert contexts[1].index_path == url
 
     fake_embed = Mock(return_value=[[1.0]])
     fake_generate = Mock(return_value="가짜 답변")
     monkeypatch.setattr(embeddings, "embed_texts", fake_embed)
     monkeypatch.setattr(llm, "generate", fake_generate)
     for ctx in contexts:
-        assert ctx.db_path == url
+        assert ctx.database_url == url
         assert Path(ctx.tool_log_path) == tmp_path / "custom" / "logs" / "calls.jsonl"
         assert (ctx.min_score, ctx.dup_high, ctx.dup_medium) == (0.6, 0.9, 0.8)
         assert ctx.embed(["질문"], "query") == [[1.0]]

@@ -1,5 +1,5 @@
 {
   "test": ".venv/Scripts/python -m ruff check . && .venv/Scripts/python -m pytest -q -p no:cacheprovider -m \"not integration\" && node --test tests/test_new_check.js",
   "commitPaths": ["app", "static", "seed", "scripts", "tests", "docs", "README.md", "run.py", "requirements.txt", "pytest.ini", ".github", ".env.example", "ruff.toml"],
-  "branch": "feat/index-queue"
+  "branch": "chore/v2-finish"
 }

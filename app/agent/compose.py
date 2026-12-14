@@ -1,4 +1,5 @@
 import json
+from collections.abc import Collection
 
 from langchain_core.messages import ToolMessage
 from pydantic import BaseModel, ConfigDict
@@ -71,16 +72,19 @@ def _candidate_lines(candidates):
     return "\n".join(f"- #{post['id']} {post['title']}" for post in candidates)
 
 
-def _footer(tools_used, failures):
-    lines = ["사용한 tool: " + (", ".join(tools_used) or "없음")]
+def _footer(tools_used, failures, fallback_tools):
+    names = (f"{name}(fallback)" if name in fallback_tools else name for name in tools_used)
+    lines = ["사용한 tool: " + (", ".join(names) or "없음")]
     if failures:
         lines.append("실패한 단계: " + "; ".join(" ".join(failure.split()) for failure in failures))
     return "\n".join(lines)
 
 
-def append_footer(answer, tools_used, failures) -> str:
+def append_footer(
+    answer: str, tools_used: list[str], failures: list[str], fallback_tools: Collection[str] = (),
+) -> str:
     """모든 answer 끝에 사용한 tool 줄과 (있으면) 실패한 단계 줄을 붙인다."""
-    return f"{answer}\n\n{_footer(tools_used, failures)}"
+    return f"{answer}\n\n{_footer(tools_used, failures, fallback_tools)}"
 
 
 def _write_with_llm(state, model, facts, fallback_message, new_failures):
@@ -156,7 +160,8 @@ def compose_answer(state, model, min_score) -> dict:
         body = message
 
     failures = [*state["failures"], *new_failures]
+    fallback_tools = {step["tool"] for step in state["steps"] if step["ok"] and step["source"] == "fallback"}
     return {
-        "result": result, "answer": append_footer(body, state["tools_used"], failures),
+        "result": result, "answer": append_footer(body, state["tools_used"], failures, fallback_tools),
         "failures": new_failures,
     }

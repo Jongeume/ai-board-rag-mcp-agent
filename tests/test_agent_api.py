@@ -11,9 +11,6 @@ from app.db import REPO_ROOT
 from app.rag import embeddings
 from tests.fakes import FakeToolModel, SAMPLE_POSTS, fake_embed, fake_generate_factory, make_index, seed_sample_posts
 
-pytestmark = pytest.mark.integration
-
-
 EXAMPLE = "프로세스와 스레드 차이를 공부했는데 문맥 교환 비용이 아직 헷갈립니다. 이 질문을 게시판에 올려도 될까요?"
 RESULT_KEYS = {"run_id", "intent", "route_source", "answer", "tools_used", "failures", "steps", "result"}
 
@@ -22,8 +19,8 @@ RESULT_KEYS = {"run_id", "intent", "route_source", "answer", "tools_used", "fail
 def board(app, monkeypatch):
     monkeypatch.setattr(embeddings, "embed_texts", fake_embed)
     monkeypatch.setattr(llm, "generate", fake_generate_factory("가짜 답변"))
-    seed_sample_posts(app.config["DATABASE"])
-    make_index(SAMPLE_POSTS, app.config["RAG_INDEX_PATH"])
+    seed_sample_posts(app.config["DATABASE_URL"])
+    make_index(SAMPLE_POSTS, app.config["DATABASE_URL"])
 
 
 def use_model(monkeypatch, model):

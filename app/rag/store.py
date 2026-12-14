@@ -1,7 +1,6 @@
 import os
 from contextlib import closing
 from datetime import datetime
-from pathlib import Path
 
 from pgvector import Vector
 from psycopg import Connection
@@ -115,15 +114,11 @@ def build_index(posts: list[dict], embed, url: str) -> dict:
     return {"posts": len(posts), "chunks": len(chunks), "model": model, "dim": EMBED_DIM}
 
 
-def search(url: str | Path, query_vector: list[float], k: int = 5) -> list[dict]:
-    url = str(url)
-    # 임시 : 이름 정리(database_url)는 feat/agent-goal-loop 와 merge 뒤 v2 마무리에서
-    if not url.startswith(("postgresql://", "postgres://")):
-        raise IndexMissingError(_MISSING)
+def search(database_url: str, query_vector: list[float], k: int = 5) -> list[dict]:
     if k <= 0:
         return []
 
-    with closing(db.connect(url)) as conn:
+    with closing(db.connect(database_url)) as conn:
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         models = _indexed_models(conn)
         if not models:

@@ -110,6 +110,7 @@ def test_seed_script_runs_from_repo_root(pg_url):
     assert second.returncode == 1 and "--reset" in second.stdout
 
 
+@pytest.mark.integration
 def test_seed_script_reports_unreachable_db():
     url = "postgresql://board:board@127.0.0.1:1/x"
     result = run_script("--db", url)

@@ -110,17 +110,20 @@ def test_failed_job_registration_rolls_back_post(client, pg_url, monkeypatch):
 
 def test_failed_after_enqueue_rolls_back_job(client, pg_url, monkeypatch):
     enqueue = jobs.enqueue
+    seen = []
 
     def enqueue_then_fail(conn, post_id):
         enqueue(conn, post_id)
-        assert conn.execute(
+        row = conn.execute(
             "SELECT status FROM index_jobs WHERE post_id = %s", (post_id,),
-        ).fetchone()["status"] == "pending"
+        ).fetchone()
+        seen.append(row["status"])
         raise psycopg.errors.CheckViolation("색인 작업 등록 후 실패")
 
     monkeypatch.setattr(jobs, "enqueue", enqueue_then_fail)
     response = client.post("/api/posts", json={"title": "새 글", "body": "본문"})
     assert response.status_code == 500
+    assert seen == ["pending"]
     with closing(db.connect(pg_url)) as conn:
         assert conn.execute("SELECT count(*) AS count FROM posts").fetchone()["count"] == 0
         assert conn.execute("SELECT count(*) AS count FROM index_jobs").fetchone()["count"] == 0
@@ -161,7 +164,7 @@ def test_ai_check_shows_pending_index_count(client, app, pg_url, monkeypatch):
     monkeypatch.setattr(embeddings, "embed_texts", fake_embed)
     monkeypatch.setattr(llm, "generate", fake_generate_factory("가짜 답변"))
     seed_sample_posts(pg_url)
-    make_index(SAMPLE_POSTS, app.config["RAG_INDEX_PATH"])
+    make_index(SAMPLE_POSTS, app.config["DATABASE_URL"])
     response = client.post("/api/posts", json={"title": "색인 전 글", "body": "본문"})
     assert response.status_code == 201
 

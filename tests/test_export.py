@@ -61,6 +61,7 @@ def test_build_docs_script_runs_from_repo_root(pg_url, tmp_path):
         assert pg_url not in r.stdout
 
 
+@pytest.mark.integration
 def test_export_unreachable_db_leaves_no_file(tmp_path):
     out = tmp_path / "out" / "rag.jsonl"
 
@@ -70,6 +71,7 @@ def test_export_unreachable_db_leaves_no_file(tmp_path):
     assert not out.parent.exists()
 
 
+@pytest.mark.integration
 def test_build_docs_reports_unreachable_db(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     out = tmp_path / "out" / "rag.jsonl"

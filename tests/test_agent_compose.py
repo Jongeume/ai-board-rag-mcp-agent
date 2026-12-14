@@ -8,21 +8,21 @@ from langchain_core.messages import AIMessage, ToolMessage
 
 from app import llm
 from app.agent import chat_model, run
+from app.agent.compose import append_footer
 from app.agent.graph import run_graph
 from app.mcp import registry
 from app.mcp.registry import context_from_app
 from app.rag.ask import answer_question
-from tests.fakes import FakeToolModel, SAMPLE_POSTS, fake_embed, fake_generate_factory, make_index, seed_sample_posts
-
-
-pytestmark = pytest.mark.integration
+from tests.fakes import (
+    FakeToolModel, SAMPLE_POSTS, drop_index, fake_embed, fake_generate_factory, make_index, seed_sample_posts,
+)
 
 
 @pytest.fixture
 def ctx(app):
     ctx = replace(context_from_app(app), embed=fake_embed, generate=fake_generate_factory("가짜 답변"))
-    seed_sample_posts(ctx.db_path)
-    make_index(SAMPLE_POSTS, ctx.index_path)
+    seed_sample_posts(ctx.database_url)
+    make_index(SAMPLE_POSTS, ctx.database_url)
     with app.app_context():
         yield ctx
 
@@ -77,12 +77,18 @@ def last_line(answer):
     return answer.splitlines()[-1]
 
 
+def test_footer_marks_fallback_tools():
+    answer = append_footer("답", ["rag_ask", "search_posts"], [], {"search_posts"})
+
+    assert last_line(answer) == "사용한 tool: rag_ask, search_posts(fallback)"
+
+
 def test_rag_qa_result_is_the_rag_ask_result(ctx):
     question = SAMPLE_POSTS[0]["body"]
     state, _ = run_graph_script(
         ctx, tool_calls(("ask", "rag_ask", {"question": question})), "끝", intent="rag_qa", request=question,
     )
-    expected = answer_question(question, ctx.index_path, ctx.embed, ctx.generate, min_score=ctx.min_score)
+    expected = answer_question(question, ctx.database_url, ctx.embed, ctx.generate, min_score=ctx.min_score)
 
     message = state["messages"][-1]
     assert state["tools_used"] == ["rag_ask"]
@@ -95,8 +101,8 @@ def test_rag_qa_result_is_the_rag_ask_result(ctx):
     assert "실패한 단계" not in state["answer"]
 
 
-def test_rag_qa_model_selects_search_candidates_after_notice(ctx, tmp_path):
-    ctx = replace(ctx, index_path=tmp_path / "missing")
+def test_rag_qa_model_selects_search_candidates_after_notice(ctx):
+    drop_index(ctx.database_url)
     state, model = run_graph_script(
         ctx, tool_calls(("ask", "rag_ask", {"question": "프로세스"})),
         tool_calls(("search", "search_posts", {"keyword": "프로세스"})),
@@ -147,8 +153,8 @@ def test_duplicate_check_new_topic_recommends_new_post(ctx):
     assert result["related_posts"] == []
 
 
-def test_failed_duplicate_check_has_no_recommendation(ctx, tmp_path):
-    ctx = replace(ctx, index_path=tmp_path / "missing")
+def test_failed_duplicate_check_has_no_recommendation(ctx):
+    drop_index(ctx.database_url)
     draft = {"body": SAMPLE_POSTS[0]["body"]}
     state, _ = run_graph_script(
         ctx, tool_calls(("dup", "detect_duplicate", draft), ("tags", "suggest_tags", draft)),

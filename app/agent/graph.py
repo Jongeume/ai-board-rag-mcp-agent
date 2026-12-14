@@ -323,18 +323,26 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=8):
     async def fallback(state):
         name, args = _fallback_tool(state)
         if args is None:
-            return {"failures": _new_failures(state["failures"], ["기본 tool 을 부를 인자가 없습니다"])}
+            reason = "기본 tool 을 부를 인자가 없습니다"
+            _log(state, "fallback", tool=name, args=None, ok=False, reason=reason)
+            return {"failures": _new_failures(state["failures"], [reason])}
 
         updates = await run_fallback_call(state, name, args)
         if name != "rag_ask" or updates["steps"][0]["ok"]:
             return updates
+
+        keyword = _fallback_search_keyword(state["request"])
+        if not keyword.strip():
+            reason = "검색어가 비어 있어 부르지 않았습니다"
+            _log(state, "fallback", tool="search_posts", args=None, ok=False, reason=reason)
+            failures = _new_failures(state["failures"] + updates["failures"], [f"search_posts: {reason}"])
+            return {**updates, "failures": updates["failures"] + failures}
 
         accumulated_fields = ("messages", "steps", "failures")
         current = {
             **state, **updates,
             **{field: state[field] + updates[field] for field in accumulated_fields},
         }
-        keyword = _fallback_search_keyword(state["request"])
         search_updates = await run_fallback_call(current, "search_posts", {"keyword": keyword})
         return {
             **search_updates,
@@ -431,7 +439,7 @@ async def run_graph(
     @tool
     def rag_ask(question: str) -> str:
         """게시글 근거를 검색해 질문에 답합니다."""
-        result = ask.answer_question(question, ctx.index_path, ctx.embed, ctx.generate, min_score=ctx.min_score)
+        result = ask.answer_question(question, ctx.database_url, ctx.embed, ctx.generate, min_score=ctx.min_score)
         return json.dumps({"ok": True, "result": result}, ensure_ascii=False)
 
     state: AgentState = {
@@ -452,6 +460,7 @@ async def run_graph(
         except GraphRecursionError:
             reason = "그래프 반복 상한 초과"
             latest["failures"] = [*latest["failures"], reason]
-            latest["answer"] = composer.append_footer(reason, latest["tools_used"], latest["failures"])
+            fallback_tools = {step["tool"] for step in latest["steps"] if step["ok"] and step["source"] == "fallback"}
+            latest["answer"] = composer.append_footer(reason, latest["tools_used"], latest["failures"], fallback_tools)
             _log_final(latest, "run_graph", ctx.min_score)
     return latest

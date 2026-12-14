@@ -106,9 +106,8 @@ def pytest_collection_modifyitems(items):
 @pytest.fixture
 def app(pg_url, tmp_path):
     return create_app({
-        "DATABASE": pg_url,
+        "DATABASE_URL": pg_url,
         "TESTING": True,
-        "RAG_INDEX_PATH": pg_url,
         "TOOL_LOG_PATH": str(tmp_path / "tool_calls.jsonl"),
         "AGENT_LOG_PATH": str(tmp_path / "agent_runs.jsonl"),
     })

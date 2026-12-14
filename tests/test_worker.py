@@ -63,6 +63,43 @@ def test_run_forever_resumes_after_db_error(monkeypatch):
     assert waits == [1.0, 1.0]
 
 
+def test_run_forever_survives_unexpected_error(monkeypatch):
+    from app.rag.worker import Worker
+
+    stop = Event()
+    waits, logs = [], []
+    outcomes = iter([RuntimeError("뜻밖"), "idle"])
+
+    def run_once():
+        outcome = next(outcomes)
+        if isinstance(outcome, Exception):
+            raise outcome
+        stop.set()
+        return outcome
+
+    worker = Worker("unused", sleep=waits.append, log=logs.append)
+    monkeypatch.setattr(worker, "run_once", run_once)
+    worker.run_forever(stop, poll=0.25)
+
+    assert logs == ["작업 처리 오류: RuntimeError: 뜻밖"]
+    assert waits == [0.25, 0.25]
+
+
+def test_run_forever_propagates_keyboard_interrupt(monkeypatch):
+    from app.rag.worker import Worker
+
+    sleep = Mock(side_effect=AssertionError("종료 요청 뒤에는 대기하지 않는다"))
+    log = Mock()
+    worker = Worker("unused", sleep=sleep, log=log)
+    monkeypatch.setattr(worker, "run_once", Mock(side_effect=KeyboardInterrupt))
+
+    with pytest.raises(KeyboardInterrupt):
+        worker.run_forever()
+
+    sleep.assert_not_called()
+    log.assert_not_called()
+
+
 @pytest.fixture
 def post_id(client):
     response = client.post("/api/posts", json={"title": TITLE, "body": BODY})

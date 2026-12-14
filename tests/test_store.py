@@ -1,3 +1,4 @@
+import inspect
 from contextlib import closing
 
 import psycopg
@@ -7,7 +8,7 @@ from app import db, repo
 from app.rag import store
 from app.rag.documents import build_chunks
 from scripts import build_index as build_index_script
-from tests.fakes import SAMPLE_POSTS, drain, fake_embed, make_index, seed_sample_posts
+from tests.fakes import SAMPLE_POSTS, drain, drop_index, fake_embed, make_index, seed_sample_posts
 
 
 MISSING_MESSAGE = "검색 색인이 없습니다. scripts/build_index.py 를 먼저 실행하세요"
@@ -83,14 +84,18 @@ def test_rebuilding_removes_old_chunks(sample_url):
     ]
 
 
-def test_search_non_postgres_url_is_missing(tmp_path):
-    path = tmp_path / "missing"
+def test_search_has_no_url_prefix_branch():
+    assert "postgresql://" not in inspect.getsource(store.search)
+
+
+def test_search_after_dropping_index_is_missing(sample_url):
+    make_index(SAMPLE_POSTS, sample_url)
+    drop_index(sample_url)
 
     with pytest.raises(store.IndexMissingError) as error:
-        store.search(path, [1.0], k=0)
+        store.search(sample_url, [1.0])
 
     assert str(error.value) == MISSING_MESSAGE
-    assert not path.exists()
 
 
 def test_search_before_any_build_is_missing(sample_url):

@@ -14,17 +14,16 @@ from app.agent.slots import empty_slots
 from app.mcp import registry
 from app.mcp.registry import context_from_app
 from scripts import agent_graph
-from tests.fakes import FakeToolModel, SAMPLE_POSTS, fake_embed, fake_generate_factory, make_index, seed_sample_posts
-
-
-pytestmark = pytest.mark.integration
+from tests.fakes import (
+    FakeToolModel, SAMPLE_POSTS, drop_index, fake_embed, fake_generate_factory, make_index, seed_sample_posts,
+)
 
 
 @pytest.fixture
 def ctx(app):
     ctx = replace(context_from_app(app), embed=fake_embed, generate=fake_generate_factory("가짜 답변"))
-    seed_sample_posts(ctx.db_path)
-    make_index(SAMPLE_POSTS, ctx.index_path)
+    seed_sample_posts(ctx.database_url)
+    make_index(SAMPLE_POSTS, ctx.database_url)
     with app.app_context():
         yield ctx
 
@@ -51,7 +50,13 @@ def tool_result(message):
     return json.loads(message.text)
 
 
-def test_graph_shape_and_mermaid(ctx, capsys):
+def test_graph_shape_and_mermaid(capsys, tmp_path):
+    ctx = registry.ToolContext(
+        database_url="unused",
+        tool_log_path=tmp_path / "tool_calls.jsonl",
+        embed=fake_embed,
+        generate=fake_generate_factory("가짜 답변"),
+    )
     diagram = build_graph([], None, ctx).get_graph()
     assert set(diagram.nodes) == {
         "__start__", "classify", "select_tool", "run_tools", "check_result", "fallback", "compose", "__end__",
@@ -160,8 +165,27 @@ def test_fallback_goes_through_input_validation(ctx, app):
     assert (entry["tool"], entry["ok"]) == ("detect_duplicate", False)
 
 
-def test_rag_qa_fallback_uses_search_posts_when_rag_ask_fails(ctx, app, tmp_path):
-    ctx = replace(ctx, index_path=tmp_path / "missing")
+def test_fallback_without_args_writes_log_line(tmp_path, monkeypatch):
+    log_path = tmp_path / "agent_runs.jsonl"
+    monkeypatch.setenv("AGENT_LOG_PATH", str(log_path))
+    # A blank request normally routes to rag_qa, so force the thread_summary intent.
+    monkeypatch.setattr(graph, "route", lambda *_: {"intent": "thread_summary", "route_source": "rules"})
+    ctx = registry.ToolContext(
+        database_url="unused",
+        tool_log_path=tmp_path / "tool_calls.jsonl",
+        embed=fake_embed,
+        generate=fake_generate_factory("가짜 답변"),
+    )
+    asyncio.run(run_graph("   ", None, None, None, ctx, model=None))
+
+    entry, = [entry for entry in read_jsonl(log_path) if entry["node"] == "fallback"]
+    assert entry["ok"] is False
+    assert entry["args"] is None
+    assert entry["reason"] == "기본 tool 을 부를 인자가 없습니다"
+
+
+def test_rag_qa_fallback_uses_search_posts_when_rag_ask_fails(ctx, app):
+    drop_index(ctx.database_url)
     request = "TCP 찾아줘"
     state = asyncio.run(run_graph(request, None, None, None, ctx, model=None))
 
@@ -175,6 +199,7 @@ def test_rag_qa_fallback_uses_search_posts_when_rag_ask_fails(ctx, app, tmp_path
     assert state["iterations"] == 0
     assert "답변 또는 후보: 확인하지 못함" not in state["failures"]
     assert state["answer"].splitlines()[0] == "모델을 쓸 수 없어 기본 tool(search_posts)로 대신했습니다."
+    assert "사용한 tool: search_posts(fallback)" in state["answer"].splitlines()
     entries = [entry for entry in read_jsonl(app.config["AGENT_LOG_PATH"]) if entry["node"] == "fallback"]
     assert [(entry["tool"], json.loads(entry["args"]), entry["ok"]) for entry in entries] == [
         ("rag_ask", [args[0]], False), ("search_posts", [args[1]], True),
@@ -188,6 +213,14 @@ def test_rag_qa_fallback_uses_search_posts_when_rag_ask_fails(ctx, app, tmp_path
         assert (call["name"], call["args"]) == (step["tool"], step["args"])
         assert tool_result(result_message)["ok"] is step["ok"]
         assert result_message.tool_call_id == call["id"]
+
+
+def test_rag_qa_fallback_skips_search_with_empty_keyword(ctx):
+    drop_index(ctx.database_url)
+    state = asyncio.run(run_graph("   ", None, None, None, ctx, model=None))
+
+    assert [step["tool"] for step in state["steps"]] == ["rag_ask"]
+    assert "search_posts: 검색어가 비어 있어 부르지 않았습니다" in state["failures"]
 
 
 def test_rag_qa_fallback_stops_after_rag_ask_success(ctx):
@@ -237,8 +270,8 @@ def test_fallback_log_records_args(ctx, app):
     assert entry["args"] == json.dumps([draft], ensure_ascii=False)[:200]
 
 
-def test_fallback_reports_failure_honestly(ctx, tmp_path):
-    ctx = replace(ctx, index_path=tmp_path / "missing")
+def test_fallback_reports_failure_honestly(ctx):
+    drop_index(ctx.database_url)
     state = asyncio.run(run_graph("점검해줘", {"body": "프로세스"}, "check", None, ctx, model=None))
 
     failure, = [reason for reason in state["failures"] if reason.startswith("detect_duplicate:")]
@@ -310,8 +343,8 @@ def test_per_tool_limit_and_tools_used_order(ctx):
     ]
 
 
-def test_rag_qa_has_no_code_search_fallback(ctx, tmp_path):
-    ctx = replace(ctx, index_path=tmp_path / "missing")
+def test_rag_qa_has_no_code_search_fallback(ctx):
+    drop_index(ctx.database_url)
     state, _ = run(ctx, tool_calls(("ask", "rag_ask", {"question": "TCP 찾아줘"})), "끝",
                    intent="rag_qa", request="TCP 찾아줘")
     assert [step["tool"] for step in state["steps"]] == ["rag_ask"]
@@ -319,8 +352,8 @@ def test_rag_qa_has_no_code_search_fallback(ctx, tmp_path):
     assert "답변 또는 후보: 확인하지 못함" in state["failures"]
 
 
-def test_rag_qa_blocked_rag_ask_still_allows_search_posts(ctx, tmp_path):
-    ctx = replace(ctx, index_path=tmp_path / "missing")
+def test_rag_qa_blocked_rag_ask_still_allows_search_posts(ctx):
+    drop_index(ctx.database_url)
     question = {"question": "TCP 찾아줘"}
     state, _ = run(
         ctx, tool_calls(("ask", "rag_ask", question)), tool_calls(("again", "rag_ask", question)),

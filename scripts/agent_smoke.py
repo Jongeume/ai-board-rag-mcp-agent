@@ -63,6 +63,22 @@ def _smoke_logs(out, api_key):
         yield
 
 
+def _final_iterations(path: Path, run_id: str | None) -> int | None:
+    if run_id is None:
+        return None
+
+    iterations = None
+    try:
+        with path.open(encoding="utf-8") as log:
+            for line in log:
+                entry = json.loads(line)
+                if entry.get("kind") == "final" and entry.get("run_id") == run_id:
+                    iterations = entry.get("iterations")
+    except FileNotFoundError:
+        pass
+    return iterations
+
+
 def _run_case(case, request, draft, mode, post_id, ctx):
     error = None
     try:
@@ -78,7 +94,7 @@ def _run_case(case, request, draft, mode, post_id, ctx):
         "intent": result.get("intent"),
         "tools_used": result.get("tools_used", []),
         "steps": [
-            {field: step[field] for field in ("tool", "ok", "summary")}
+            {field: step[field] for field in ("tool", "ok", "summary", "source")}
             for step in result.get("steps", [])
         ],
         "failures": failures,
@@ -107,11 +123,14 @@ def main(argv: list[str] | None = None) -> int:
     with _smoke_logs(out, api_key), (out / "summary.jsonl").open("w", encoding="utf-8") as summary:
         ctx = context_from_env()
         for case in CASES:
-            row = _redact(_run_case(*case, ctx), api_key)
+            row = _run_case(*case, ctx)
+            row["iterations"] = _final_iterations(out / "agent_runs.jsonl", row["run_id"])
+            row = _redact(row, api_key)
             summary.write(json.dumps(row, ensure_ascii=False) + "\n")
             print(
                 f"{row['case']} intent={row['intent']} "
-                f"tools_used={row['tools_used']} empty_slots={len(row['empty_slots'])}"
+                f"tools_used={row['tools_used']} empty_slots={len(row['empty_slots'])} "
+                f"iterations={row['iterations']}"
             )
             if row["error"] is not None:
                 exit_code = 1

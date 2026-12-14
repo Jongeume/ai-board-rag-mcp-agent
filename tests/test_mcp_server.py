@@ -17,7 +17,7 @@ pytestmark = pytest.mark.integration
 @pytest.fixture
 def ctx(app):
     ctx = context_from_app(app)
-    seed_sample_posts(ctx.db_path)
+    seed_sample_posts(ctx.database_url)
     return ctx
 
 
