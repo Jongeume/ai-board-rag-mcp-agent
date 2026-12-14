@@ -431,7 +431,7 @@ async def run_graph(
     @tool
     def rag_ask(question: str) -> str:
         """게시글 근거를 검색해 질문에 답합니다."""
-        result = ask.answer_question(question, ctx.index_path, ctx.embed, ctx.generate, min_score=ctx.min_score)
+        result = ask.answer_question(question, ctx.database_url, ctx.embed, ctx.generate, min_score=ctx.min_score)
         return json.dumps({"ok": True, "result": result}, ensure_ascii=False)
 
     state: AgentState = {

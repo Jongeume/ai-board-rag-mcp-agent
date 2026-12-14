@@ -161,7 +161,7 @@ def test_ai_check_shows_pending_index_count(client, app, pg_url, monkeypatch):
     monkeypatch.setattr(embeddings, "embed_texts", fake_embed)
     monkeypatch.setattr(llm, "generate", fake_generate_factory("가짜 답변"))
     seed_sample_posts(pg_url)
-    make_index(SAMPLE_POSTS, app.config["RAG_INDEX_PATH"])
+    make_index(SAMPLE_POSTS, app.config["DATABASE_URL"])
     response = client.post("/api/posts", json={"title": "색인 전 글", "body": "본문"})
     assert response.status_code == 201
 

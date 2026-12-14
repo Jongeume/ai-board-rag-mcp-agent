@@ -22,8 +22,8 @@ RESULT_KEYS = {"run_id", "intent", "route_source", "answer", "tools_used", "fail
 def board(app, monkeypatch):
     monkeypatch.setattr(embeddings, "embed_texts", fake_embed)
     monkeypatch.setattr(llm, "generate", fake_generate_factory("가짜 답변"))
-    seed_sample_posts(app.config["DATABASE"])
-    make_index(SAMPLE_POSTS, app.config["RAG_INDEX_PATH"])
+    seed_sample_posts(app.config["DATABASE_URL"])
+    make_index(SAMPLE_POSTS, app.config["DATABASE_URL"])
 
 
 def use_model(monkeypatch, model):

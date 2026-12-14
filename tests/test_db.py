@@ -73,18 +73,18 @@ def test_init_db_resets_data_and_identity(pg_url):
 
 
 def test_create_app_uses_config_database(app, pg_url):
-    assert app.config["DATABASE"] == pg_url
+    assert app.config["DATABASE_URL"] == pg_url
 
 
 def test_create_app_initializes_empty_schema(empty_pg_url, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", empty_pg_url)
-    assert create_app({"TESTING": True}).config["DATABASE"] == empty_pg_url
+    assert create_app({"TESTING": True}).config["DATABASE_URL"] == empty_pg_url
     with closing(connect(empty_pg_url)) as conn:
         assert "posts" in _tables(conn)
         conn.commit()
         assert create_post(conn, "keep", "b", "a", []) == 1
 
-    create_app({"DATABASE": empty_pg_url, "TESTING": True})
+    create_app({"DATABASE_URL": empty_pg_url, "TESTING": True})
     with closing(connect(empty_pg_url)) as conn:
         assert conn.execute("SELECT title FROM posts").fetchone() == {"title": "keep"}
 
@@ -94,12 +94,12 @@ def test_concurrent_create_app_initializes_once(empty_pg_url):
 
     def start_app():
         start.wait(timeout=10)
-        return create_app({"DATABASE": empty_pg_url, "TESTING": True})
+        return create_app({"DATABASE_URL": empty_pg_url, "TESTING": True})
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         apps = [executor.submit(start_app) for _ in range(2)]
         for app in apps:
-            assert app.result(timeout=15).config["DATABASE"] == empty_pg_url
+            assert app.result(timeout=15).config["DATABASE_URL"] == empty_pg_url
 
     with closing(connect(empty_pg_url)) as conn:
         assert _tables(conn) == TABLES

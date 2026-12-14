@@ -38,7 +38,7 @@ def rag_ask():
     try:
         return answer_question(
             question,
-            current_app.config["RAG_INDEX_PATH"],
+            current_app.config["DATABASE_URL"],
             embeddings.embed_texts,
             llm.generate,
             k=k,

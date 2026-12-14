@@ -21,9 +21,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class ToolContext:
-    # 임시 : 이름 정리(database_url)는 feat/agent-goal-loop 와 merge 뒤 v2 마무리에서
-    db_path: str
-    index_path: str | Path
+    database_url: str
     tool_log_path: str | Path
     embed: Callable[[list[str], str], list[list[float]]]
     generate: Callable[[str], str]
@@ -43,7 +41,7 @@ class ToolSpec:
 _TOOLS = {definition[0]: ToolSpec(*definition) for definition in tools.TOOL_DEFINITIONS}
 
 
-def _context_from_settings(settings: Mapping, db_path: str, index_path: str = "") -> ToolContext:
+def _context_from_settings(settings: Mapping, database_url: str) -> ToolContext:
     def path(key: str) -> str:
         value = str(settings.get(key) or "").strip() or _AI_DEFAULTS[key]
         return db.resolve_repo_path(value)
@@ -57,8 +55,7 @@ def _context_from_settings(settings: Mapping, db_path: str, index_path: str = ""
         return value if math.isfinite(value) else default
 
     return ToolContext(
-        db_path=db_path,
-        index_path=index_path or db_path,
+        database_url=database_url,
         tool_log_path=path("TOOL_LOG_PATH"),
         embed=lambda texts, task: embeddings.embed_texts(texts, task),
         generate=lambda prompt: llm.generate(prompt),
@@ -69,10 +66,8 @@ def _context_from_settings(settings: Mapping, db_path: str, index_path: str = ""
 
 
 def context_from_app(app: Flask) -> ToolContext:
-    value = str(app.config.get("DATABASE") or "").strip()
-    db_path = value or db.default_database_url()
-    index_path = str(app.config.get("RAG_INDEX_PATH") or "").strip()
-    return _context_from_settings(app.config, db_path, index_path)
+    value = str(app.config.get("DATABASE_URL") or "").strip()
+    return _context_from_settings(app.config, value or db.default_database_url())
 
 
 def context_from_env() -> ToolContext:

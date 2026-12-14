@@ -146,8 +146,14 @@ def fake_generate_factory(reply: str):
     return generate
 
 
-def make_index(posts, path) -> dict:
-    return store.build_index(posts, fake_embed, path)
+def make_index(posts, database_url: str) -> dict:
+    return store.build_index(posts, fake_embed, database_url)
+
+
+def drop_index(database_url: str) -> None:
+    with closing(db.connect(database_url)) as conn, conn.transaction():
+        conn.execute("DELETE FROM chunks")
+        conn.execute("UPDATE posts SET indexed_at = NULL")
 
 
 def seed_sample_posts(url: str) -> None:

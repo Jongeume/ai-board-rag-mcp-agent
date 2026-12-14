@@ -151,7 +151,7 @@ def ensure_schema(conn: psycopg.Connection) -> None:
 
 def get_db() -> psycopg.Connection:
     if "db" not in g:
-        g.db = connect(current_app.config["DATABASE"])
+        g.db = connect(current_app.config["DATABASE_URL"])
     return g.db
 
 

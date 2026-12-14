@@ -39,15 +39,14 @@ def _is_api_path(path: str) -> bool:
 def create_app(config: dict | None = None) -> Flask:
     load_dotenv()
     app = Flask(__name__, static_folder=str(REPO_ROOT / "static"), static_url_path="/static")
-    app.config.from_mapping(DATABASE=default_database_url())
+    app.config.from_mapping(DATABASE_URL=default_database_url())
     app.config.from_mapping({key: os.getenv(key, "").strip() or default for key, default in _AI_DEFAULTS.items()})
     if config is not None:
         app.config.update(config)
-    app.config.setdefault("RAG_INDEX_PATH", app.config["DATABASE"])
     for key in _AI_PATH_DEFAULTS:
         app.config[key] = resolve_repo_path(str(app.config[key]))
 
-    with closing(connect(app.config["DATABASE"])) as conn, conn.transaction():
+    with closing(connect(app.config["DATABASE_URL"])) as conn, conn.transaction():
         ensure_schema(conn)
 
     app.teardown_appcontext(close_db)
