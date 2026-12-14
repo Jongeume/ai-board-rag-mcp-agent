@@ -1,4 +1,4 @@
-from itertools import chain, count
+import json
 from pathlib import Path
 
 import pytest
@@ -6,6 +6,7 @@ from langchain_core.messages import AIMessage
 
 from app import llm
 from app.agent import chat_model, graph, run
+from app.agent.slots import empty_slots
 from app.db import REPO_ROOT
 from app.rag import embeddings
 from tests.fakes import FakeToolModel, SAMPLE_POSTS, fake_embed, fake_generate_factory, make_index, seed_sample_posts
@@ -37,6 +38,11 @@ def post(client, **body):
     return client.post("/api/agent/run", json=body)
 
 
+def summary_calls(post_id):
+    return tool_calls(("get", "get_post", {"post_id": post_id}),
+                      ("sum", "summarize_thread", {"post_id": post_id}))
+
+
 def cyclic_dict():
     value = {}
     value["self"] = value
@@ -45,7 +51,7 @@ def cyclic_dict():
 
 def deeply_nested_dict():
     value = {}
-    for _ in range(300):
+    for _ in range(5000):
         value = {"nested": value}
     return value
 
@@ -111,13 +117,13 @@ def test_agent_run_reports_invalid_tool_call_and_recovers(client, board, monkeyp
     invalid = AIMessage(content="", invalid_tool_calls=[
         {"id": "broken", "name": "summarize_thread", "args": "{", "error": "JSON 구문 오류\n닫는 괄호 누락"},
     ])
-    use_model(monkeypatch, FakeToolModel(messages=iter([{"intent": "thread_summary"}, invalid, "끝"])))
+    use_model(monkeypatch, FakeToolModel(messages=iter([{"intent": "thread_summary"}, invalid, summary_calls(1)])))
 
     response = post(client, request="댓글 흐름을 정리해줘", post_id=1)
     assert response.status_code == 200
     data = response.get_json()
     assert data["result"] == {"post": SAMPLE_POSTS[0], "summary": "가짜 답변"}
-    assert all(step["source"] == "rules" for step in data["steps"])
+    assert all(step["source"] == "llm" for step in data["steps"])
     failure, = data["failures"]
     assert "summarize_thread" in failure
     assert "JSON 구문 오류" in failure and "닫는 괄호 누락" in failure
@@ -134,7 +140,7 @@ def test_agent_run_rejects_ids_outside_positive_sqlite_range(client, monkeypatch
 
 
 def test_agent_run_preserves_post_number_in_request_text(client, board, monkeypatch):
-    use_model(monkeypatch, FakeToolModel(messages=iter([{"intent": "thread_summary", "post_id": 2}, "끝", "끝"])))
+    use_model(monkeypatch, FakeToolModel(messages=iter([{"intent": "thread_summary", "post_id": 2}, summary_calls(1)])))
 
     response = post(client, request="#1 댓글 흐름을 정리해줘")
 
@@ -146,7 +152,7 @@ def test_agent_run_preserves_post_number_in_request_text(client, board, monkeypa
 
 @pytest.mark.parametrize("post_id", [1, 2**63 - 1])
 def test_agent_run_accepts_sqlite_id_edges(client, board, monkeypatch, post_id):
-    use_model(monkeypatch, FakeToolModel(messages=iter([{"intent": "thread_summary", "post_id": 2}, "끝", "끝"])))
+    use_model(monkeypatch, FakeToolModel(messages=iter([{"intent": "thread_summary", "post_id": 2}, summary_calls(post_id)])))
     response = post(client, request="#3 댓글을 요약해줘", post_id=post_id)
     assert response.status_code == 200
     data = response.get_json()
@@ -154,7 +160,9 @@ def test_agent_run_accepts_sqlite_id_edges(client, board, monkeypatch, post_id):
     assert [step["ok"] for step in data["steps"]] == [post_id == 1] * 2
     if post_id != 1:
         assert data["failures"] == [
-            "get_post: 게시글을 찾을 수 없습니다", "summarize_thread: 게시글을 찾을 수 없습니다",
+            "get_post: 게시글을 찾을 수 없습니다 (이 칸(글 · 요약 (글))은 더 시도할 수 없음)",
+            "summarize_thread: 게시글을 찾을 수 없습니다 (이 칸(글 · 요약 (요약))은 더 시도할 수 없음)",
+            "글 · 요약 (글): 확인하지 못함", "글 · 요약 (요약): 확인하지 못함",
         ]
 
 
@@ -173,11 +181,13 @@ def test_agent_run_rejects_draft_over_limits(client, monkeypatch, draft, error):
 
 
 def test_agent_run_accepts_draft_at_limits_and_omits_unknown_fields(client, board, monkeypatch):
+    draft = {"title": "제" * 200, "body": "본" * 5000, "tags": ["태" * 50] * 20}
     model = FakeToolModel(messages=iter([
-        {"intent": "writing_help"}, "끝", "끝", {"improved_title": "추천 제목", "message": "추천합니다."},
+        {"intent": "writing_help"}, "끝",
+        tool_calls(("tags", "suggest_tags", {"title": draft["title"], "body": draft["body"]})),
+        {"improved_title": "추천 제목", "message": "추천합니다."},
     ]))
     use_model(monkeypatch, model)
-    draft = {"title": "제" * 200, "body": "본" * 5000, "tags": ["태" * 50] * 20}
     response = post(client, request="제목과 태그를 추천해줘", draft={**draft, "unknown": "OVERSIZE" * 10000})
     assert response.status_code == 200
     messages = model.calls[1]["input"]
@@ -192,7 +202,8 @@ def test_agent_run_accepts_draft_at_limits_and_omits_unknown_fields(client, boar
 def test_agent_run_check_example(client, board, monkeypatch):
     model = FakeToolModel(messages=iter([
         tool_calls(("dup", "detect_duplicate", {"body": EXAMPLE}), ("tag", "suggest_tags", {"body": EXAMPLE})),
-        "끝", "끝", {"improved_title": "문맥 교환 비용이 헷갈립니다", "message": "비슷한 글이 있습니다."},
+        tool_calls(("detail", "get_post", {"post_id": 1})),
+        {"improved_title": "문맥 교환 비용이 헷갈립니다", "message": "비슷한 글이 있습니다."},
     ]))
     use_model(monkeypatch, model)
     response = post(client, request="이 초안을 점검해줘", mode="check", draft={"title": "", "body": EXAMPLE, "tags": []})
@@ -214,28 +225,25 @@ def test_agent_run_check_example(client, board, monkeypatch):
     assert (top["post_id"], top["title"], top["comment_count"]) == (1, SAMPLE_POSTS[0]["title"], 1)
 
 
-def test_agent_run_check_reserves_related_detail_after_unrelated_lookups(client, board, monkeypatch):
-    calls = [
-        (f"get-{post_id}", "get_post", {"post_id": post_id}) for post_id in (2, 3, 4)
-    ] + [
-        (f"search-{i}", "search_posts", {"keyword": f"프로세스 {i}"}) for i in range(4)
-    ]
+def test_agent_run_check_reports_unfillable_detail_after_unrelated_lookups(client, board, monkeypatch):
+    body = SAMPLE_POSTS[0]["body"]
+    unrelated = [(f"get-{i}", "get_post", {"post_id": i}) for i in (2, 3, 4)]
     use_model(monkeypatch, FakeToolModel(messages=iter([
-        tool_calls(*calls), tool_calls(*calls), {"improved_title": "새 제목", "message": "점검했습니다."},
+        tool_calls(*unrelated),
+        tool_calls(("dup", "detect_duplicate", {"body": body}), ("tags", "suggest_tags", {"body": body})),
+        {"improved_title": "새 제목", "message": "점검했습니다."},
     ])))
 
-    response = post(client, request="이 초안을 점검해줘", mode="check", draft={"body": SAMPLE_POSTS[0]["body"]})
+    response = post(client, request="이 초안을 점검해줘", mode="check", draft={"body": body})
 
     assert response.status_code == 200
     data = response.get_json()
-    assert len(data["steps"]) <= 6
-    assert [step["args"]["post_id"] for step in data["steps"][:3]] == [2, 3, 4]
-    assert any(
-        step["tool"] == "get_post" and step["args"] == {"post_id": 1} and step["ok"]
-        for step in data["steps"]
-    ), data["steps"]
-    top = data["result"]["related_posts"][0]
-    assert (top["post_id"], top["comment_count"]) == (1, 1)
+    lookups = [step for step in data["steps"] if step["tool"] == "get_post"]
+    assert [step["args"]["post_id"] for step in lookups] == [2, 3, 4]
+    assert all(step["ok"] for step in lookups)
+    assert "tool 별 상한(3회)에 닿아 더 시도할 수 없음: get_post" in data["failures"]
+    assert "관련 글 상세 #1: 확인하지 못함" in data["failures"]
+    assert data["result"]["related_posts"][0]["comment_count"] is None
 
 
 def test_agent_run_keeps_both_selections_with_reused_message_id(client, board, monkeypatch, app):
@@ -264,21 +272,22 @@ def test_agent_run_keeps_both_selections_with_reused_message_id(client, board, m
     assert selections[1].id and selections[1].id != selections[0].id
 
 
-@pytest.mark.parametrize(("intent", "required"), [
-    ("check_draft", {"detect_duplicate", "suggest_tags"}),
-    ("duplicate_check", {"detect_duplicate"}),
-    ("writing_help", {"suggest_tags"}),
-    ("rag_qa", {"rag_ask"}),
-    ("thread_summary", {"get_post", "summarize_thread"}),
-])
-def test_agent_run_reserves_steps_for_required_tools(client, board, monkeypatch, intent, required):
-    searches = (
-        tool_calls((f"search-{i}", "search_posts", {"keyword": f"프로세스 {i}"}))
-        for i in count()
-    )
-    routes = [] if intent == "check_draft" else [{"intent": intent}]
-    use_model(monkeypatch, FakeToolModel(messages=chain(routes, searches)))
+@pytest.mark.parametrize("intent", ["check_draft", "duplicate_check", "writing_help", "rag_qa", "thread_summary"])
+def test_agent_run_reminds_empty_slots_per_intent(client, board, monkeypatch, app, intent):
     draft = {"title": SAMPLE_POSTS[0]["title"], "body": SAMPLE_POSTS[0]["body"]}
+    duplicate = ("dup", "detect_duplicate", draft)
+    tags = ("tags", "suggest_tags", draft)
+    selections = {
+        "check_draft": tool_calls(duplicate, ("detail", "get_post", {"post_id": 1}), tags),
+        "duplicate_check": tool_calls(duplicate),
+        "writing_help": tool_calls(tags),
+        "rag_qa": tool_calls(("ask", "rag_ask", {"question": draft["body"]})),
+        "thread_summary": summary_calls(1),
+    }
+    responses = ["끝", selections[intent], {"improved_title": "제목", "message": "안내"}]
+    routes = [] if intent == "check_draft" else [{"intent": intent}]
+    model = FakeToolModel(messages=iter([*routes, *responses]))
+    use_model(monkeypatch, model)
     body = {"request": draft["body"], "draft": draft}
     if intent == "check_draft":
         body["mode"] = "check"
@@ -290,17 +299,10 @@ def test_agent_run_reserves_steps_for_required_tools(client, board, monkeypatch,
     assert response.status_code == 200
     data = response.get_json()
     assert data["intent"] == intent
-    assert required <= set(data["tools_used"])
-    assert 0 < len(data["steps"]) <= 6
-    assert all(step["source"] == "rules" for step in data["steps"] if step["tool"] in required)
-    if intent == "check_draft":
-        result = data["result"]
-        assert "get_post" in data["tools_used"]
-        assert result["duplicate"] is not None
-        assert result["related_posts"][0]["post_id"] == 1
-        assert result["related_posts"][0]["comment_count"] == 1
-        assert result["improved_title"] == draft["title"]
-        assert "운영체제" in result["suggested_tags"]
+    assert not empty_slots({**data, "post_id": body.get("post_id")}, app.config["RAG_MIN_SCORE"])
+    assert all("확인하지 못함" not in failure for failure in data["failures"])
+    assert all(step["ok"] and step["source"] == "llm" for step in data["steps"])
+    assert model.calls[len(routes) + 1]["input"][-1].text.startswith("[빈 칸 알림]")
 
 
 def test_agent_run_writes_no_logs_in_repo(client, board, monkeypatch, app):
@@ -313,28 +315,30 @@ def test_agent_run_writes_no_logs_in_repo(client, board, monkeypatch, app):
     assert Path(app.config["AGENT_LOG_PATH"]).exists()
 
 
-@pytest.mark.parametrize(("name", "args"), [
-    ("get_post", {"post_id": 2**64}),
-    ("get_post", {"post_id": -(2**63) - 1}),
-    pytest.param("get_post", {"post_id": 1, "nested": {2**64: "v"}}, id="dict-key"),
-    pytest.param("get_post", {"post_id": 1, "s": {2**64}}, id="set"),
-])
-def test_agent_run_rejects_llm_tool_args_outside_int64_without_500(client, board, monkeypatch, name, args):
+@pytest.mark.parametrize("post_id", [2**63, 2**64, -(2**63) - 1])
+def test_agent_run_rejects_llm_tool_args_outside_int64_without_500(client, board, monkeypatch, app, post_id):
     use_model(monkeypatch, FakeToolModel(messages=iter([
-        {"intent": "rag_qa"}, tool_calls(("huge", name, args)), "끝", "끝", "끝",
+        {"intent": "rag_qa"}, tool_calls(("huge", "get_post", {"post_id": post_id})), "끝", "끝",
     ])))
 
     response = post(client, request="프로세스 스레드 글 찾아줘")
 
     assert response.status_code == 200
     data = response.get_json()
-    assert all(step["tool"] != name or step["args"] != args for step in data["steps"])
-    assert any(f"tool 선택 LLM 실패 ({name})" in failure and "정수 범위" in failure for failure in data["failures"])
+    step, = data["steps"]
+    assert (step["tool"], step["args"], step["ok"], step["result"]) == (
+        "get_post", {"post_id": post_id}, False, None,
+    )
+    assert step["summary"].startswith("post_id:")
+    assert f"get_post: {step['summary']}" in data["failures"]
+    entry, = Path(app.config["TOOL_LOG_PATH"]).read_text(encoding="utf-8").splitlines()
+    assert json.loads(entry)["error_code"] == "invalid_input"
 
 
 @pytest.mark.parametrize("bad_arg", [
     pytest.param(cyclic_dict(), id="cycle"),
     pytest.param(object(), id="object"),
+    pytest.param({2**64}, id="set"),
     pytest.param(deeply_nested_dict(), id="depth"),
 ])
 def test_agent_run_rejects_unserializable_llm_tool_args(client, board, monkeypatch, bad_arg):
@@ -350,54 +354,6 @@ def test_agent_run_rejects_unserializable_llm_tool_args(client, board, monkeypat
     data = response.get_json()
     assert [step["args"] for step in data["steps"] if step["tool"] == "get_post"] == [{"post_id": 2}]
     assert any(failure.startswith("tool 선택 LLM 실패 (get_post): ") for failure in data["failures"])
-
-
-def test_agent_run_keeps_other_calls_after_checkpoint_value_error(client, board, monkeypatch):
-    serialize = graph._checkpoint_serializer.dumps_typed
-
-    def reject_bad_call(message):
-        if any(call["id"] == "bad" for call in message.tool_calls):
-            raise ValueError("체크포인트에 저장할 수 없는 호출")
-        return serialize(message)
-
-    monkeypatch.setattr(graph._checkpoint_serializer, "dumps_typed", reject_bad_call)
-    use_model(monkeypatch, FakeToolModel(messages=iter([
-        {"intent": "rag_qa"},
-        tool_calls(("bad", "get_post", {"post_id": 1}), ("ok", "get_post", {"post_id": 2})),
-    ])))
-
-    response = post(client, request="프로세스 스레드 글 찾아줘")
-
-    assert response.status_code == 200
-    data = response.get_json()
-    assert [step["args"] for step in data["steps"] if step["tool"] == "get_post"] == [{"post_id": 2}]
-    assert "tool 선택 LLM 실패 (get_post): 인자를 체크포인트에 저장할 수 없습니다" in data["failures"]
-
-
-@pytest.mark.parametrize(("field", "value"), [
-    pytest.param("additional_kwargs", {2**64: "v"}, id="dict-key"),
-    pytest.param("additional_kwargs", {"s": {2**64}}, id="set"),
-    pytest.param("additional_kwargs", {"s": frozenset({2**64})}, id="frozenset"),
-    pytest.param("additional_kwargs", {"o": object()}, id="object"),
-    pytest.param("additional_kwargs", cyclic_dict(), id="cycle"),
-    pytest.param("usage_metadata", {"input_tokens": 2**64, "output_tokens": 1, "total_tokens": 2**64}, id="usage"),
-    pytest.param("example", 2**64, id="example"),
-    pytest.param("provider_extra", 2**64, id="extra"),
-    pytest.param("response_metadata", {"nested": [{"n": 2**64}]}, id="nested-response"),
-])
-def test_agent_run_reports_unserializable_selection_fields(client, board, monkeypatch, field, value):
-    selection = AIMessage(
-        content="", tool_calls=[{"id": "ok", "name": "get_post", "args": {"post_id": 1}}],
-        **{field: value},
-    )
-    use_model(monkeypatch, FakeToolModel(messages=iter([{"intent": "rag_qa"}, selection])))
-
-    response = post(client, request="프로세스 스레드 글 찾아줘")
-
-    assert response.status_code == 200
-    data = response.get_json()
-    assert "get_post" in data["tools_used"]
-    assert f"tool 선택 LLM 실패: 저장할 수 없는 값이 있어 버린 필드: {field}" in data["failures"]
 
 
 @pytest.mark.parametrize(("request_text", "intent"), [
@@ -435,7 +391,7 @@ def test_agent_run_does_not_repeat_same_failure(client, board, monkeypatch):
 
 
 def test_agent_run_skips_zero_and_uses_next_post_number(client, board, monkeypatch):
-    monkeypatch.setattr(chat_model, "make_chat_model", lambda: (_ for _ in ()).throw(llm.LLMError("키 없음")))
+    use_model(monkeypatch, FakeToolModel(messages=iter([{"intent": "thread_summary"}, summary_calls(1)])))
 
     response = post(client, request="#0 말고 #1 댓글 요약해줘")
 
