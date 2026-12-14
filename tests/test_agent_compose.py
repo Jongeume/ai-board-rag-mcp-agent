@@ -8,6 +8,7 @@ from langchain_core.messages import AIMessage, ToolMessage
 
 from app import llm
 from app.agent import chat_model, run
+from app.agent.compose import append_footer
 from app.agent.graph import run_graph
 from app.mcp import registry
 from app.mcp.registry import context_from_app
@@ -74,6 +75,12 @@ def test_thread_summary_model_filling_iterations_with_other_tools_ends_at_limit(
 
 def last_line(answer):
     return answer.splitlines()[-1]
+
+
+def test_footer_marks_fallback_tools():
+    answer = append_footer("답", ["rag_ask", "search_posts"], [], {"search_posts"})
+
+    assert last_line(answer) == "사용한 tool: rag_ask, search_posts(fallback)"
 
 
 def test_rag_qa_result_is_the_rag_ask_result(ctx):

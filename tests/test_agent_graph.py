@@ -165,6 +165,25 @@ def test_fallback_goes_through_input_validation(ctx, app):
     assert (entry["tool"], entry["ok"]) == ("detect_duplicate", False)
 
 
+def test_fallback_without_args_writes_log_line(tmp_path, monkeypatch):
+    log_path = tmp_path / "agent_runs.jsonl"
+    monkeypatch.setenv("AGENT_LOG_PATH", str(log_path))
+    # A blank request normally routes to rag_qa, so force the thread_summary intent.
+    monkeypatch.setattr(graph, "route", lambda *_: {"intent": "thread_summary", "route_source": "rules"})
+    ctx = registry.ToolContext(
+        database_url="unused",
+        tool_log_path=tmp_path / "tool_calls.jsonl",
+        embed=fake_embed,
+        generate=fake_generate_factory("가짜 답변"),
+    )
+    asyncio.run(run_graph("   ", None, None, None, ctx, model=None))
+
+    entry, = [entry for entry in read_jsonl(log_path) if entry["node"] == "fallback"]
+    assert entry["ok"] is False
+    assert entry["args"] is None
+    assert entry["reason"] == "기본 tool 을 부를 인자가 없습니다"
+
+
 def test_rag_qa_fallback_uses_search_posts_when_rag_ask_fails(ctx, app):
     drop_index(ctx.database_url)
     request = "TCP 찾아줘"
@@ -180,6 +199,7 @@ def test_rag_qa_fallback_uses_search_posts_when_rag_ask_fails(ctx, app):
     assert state["iterations"] == 0
     assert "답변 또는 후보: 확인하지 못함" not in state["failures"]
     assert state["answer"].splitlines()[0] == "모델을 쓸 수 없어 기본 tool(search_posts)로 대신했습니다."
+    assert "사용한 tool: search_posts(fallback)" in state["answer"].splitlines()
     entries = [entry for entry in read_jsonl(app.config["AGENT_LOG_PATH"]) if entry["node"] == "fallback"]
     assert [(entry["tool"], json.loads(entry["args"]), entry["ok"]) for entry in entries] == [
         ("rag_ask", [args[0]], False), ("search_posts", [args[1]], True),
@@ -193,6 +213,14 @@ def test_rag_qa_fallback_uses_search_posts_when_rag_ask_fails(ctx, app):
         assert (call["name"], call["args"]) == (step["tool"], step["args"])
         assert tool_result(result_message)["ok"] is step["ok"]
         assert result_message.tool_call_id == call["id"]
+
+
+def test_rag_qa_fallback_skips_search_with_empty_keyword(ctx):
+    drop_index(ctx.database_url)
+    state = asyncio.run(run_graph("   ", None, None, None, ctx, model=None))
+
+    assert [step["tool"] for step in state["steps"]] == ["rag_ask"]
+    assert "search_posts: 검색어가 비어 있어 부르지 않았습니다" in state["failures"]
 
 
 def test_rag_qa_fallback_stops_after_rag_ask_success(ctx):
