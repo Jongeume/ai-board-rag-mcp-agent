@@ -151,7 +151,7 @@ flowchart LR
 | `POST /api/rag/ask` | 게시판 근거로 답변 | 3 |
 | `POST /api/agent/run` | 자연어 요청 또는 초안 점검 (`mode: "check"`) | 5 · 2차 |
 
-- `/api` 에서 PostgreSQL 연결이 안 되면 503 `{"error": "데이터베이스에 연결할 수 없습니다. PostgreSQL 이 켜져 있는지 확인하세요"}`, 그 밖의 예외는 500.
+- `/api` 요청 처리 중 `psycopg.OperationalError` 가 나면 503 `{"error": "데이터베이스에 연결할 수 없습니다. PostgreSQL 이 켜져 있는지 확인하세요"}`, 그 밖의 예외는 500. `/api/agent/run` 은 DB 오류가 MCP tool 의 `internal_error` 로 바뀌어 200 + `failures` 로 나온다. DB 가 꺼진 채로는 앱이 시작되지 않는다 (`create_app` 의 스키마 확인).
 
 ## 실행 방법
 
@@ -211,11 +211,15 @@ flowchart LR
 | 테이블이 없을 때(`UndefinedTable`)는 여전히 500, MCP 는 `internal_error`. DB 꺼짐(`OperationalError`)만 503 | `app/__init__.py:85-93` · `app/mcp/registry.py` | pgvector 검증 1차 L1 을 2차 마무리에서 일부만 고침 |
 | `--db` 에 URL 이 아닌 문자열을 주면 연결 오류 첫 줄에 그 문자열(비밀번호 포함 가능)이 찍힌다 | `scripts/seed.py` · `build_index.py` · `build_docs.py` | pgvector 검증 1차 L2 (잘못 입력했을 때만) |
 | 테스트가 중간에 죽으면 임시 스키마 `t_xxx` 가 남는다 | `tests/conftest.py` `empty_pg_url` | pgvector 검증 1차 L4 |
-| `created_at` 은 `TIMESTAMP(0)`, `updated_at` · `indexed_at` · `index_jobs.*` 는 `TIMESTAMPTZ` 로 섞여 있다 | `app/db.py:71-133` | pgvector 검증 1차 L5 |
+| `created_at` 은 `TIMESTAMP(0)`, `updated_at` · `indexed_at` · `index_jobs.*` 는 `TIMESTAMPTZ` 로 섞여 있다 | `app/db.py:69-133` | pgvector 검증 1차 L5 |
 | 스키마 변경을 기존 DB 에 반영하는 방법(마이그레이션)이 없다 (`seed --reset` 필요) | `app/db.py:146-149` `ensure_schema` | pgvector 검증 1차 L6 |
 | 반복 실패로 `failed` 가 된 작업에 묶인 댓글은 다음 쓰기(댓글 · `build_index.py`) 전까지 다시 처리되지 않는다 | `app/rag/worker.py` `_record_failure` | index-queue 검증 2차 (설계 C 의 failed 와 같은 결과, 화면에 "색인 실패 N개") |
 | 댓글 `updated_at` 역행 방지(`GREATEST`)를 겹치는 두 트랜잭션으로 재현하는 테스트는 없다 (미래 시각으로 흉내) | `app/repo.py:83-86` | index-queue 검증 2차 |
 | 예전 `failed` 뒤 `done` 으로 색인됐는데 살아 있는 작업 없이 낡은 글은 "실패" 로 셀 수 있다 (정상 경로로는 생기지 않음, 추론) | `app/rag/jobs.py:29-46` | index-queue fix-1 검증 3차 |
+| `/api` 의 503 은 `psycopg.OperationalError` 전체가 대상이라 `SerializationFailure` · `QueryCanceled` · `DeadlockDetected` 같은 DB 오류에도 "PostgreSQL 이 켜져 있는지 확인" 이라고 안내한다 | `app/__init__.py:89-90` | v2-finish 검증 낮음 2 (대상을 연결 실패로 좁힐지는 주인 판단) |
+| 빈 검색어로 `search_posts` 를 건너뛸 때의 로그 줄을 단언하는 테스트가 없다 | `app/agent/graph.py:337` | v2-finish 검증 낮음 3 |
+| smoke 워크플로의 `GEMINI_API_KEY` 가 job 단위 env 라 `pip install` · seed 단계에도 보인다 (출력 경로는 없음). 스모크는 빈 칸이 있어도 요청 예외가 없으면 성공 | `.github/workflows/smoke.yml` | v2-finish 검증 2.2-4 · 2.2-6 |
+| `agent_smoke.py` 의 반복 수 읽기는 깨진 JSONL 줄에서 스크립트 전체가 멈춘다 | `scripts/agent_smoke.py` `_final_iterations` | v2-finish 검증 낮음 6 |
 | "다시 저장하면 색인 중으로" 의 "다시 저장" 은 글 수정 기능이 없어 댓글 또는 `build_index.py` 재실행이다 | 설계 1.3 | index-queue fix-1 검증 3차 (주인 확인 기록 없음) |
 
 검증하지 못한 범위 : 브라우저 시연(2차, 주인 결정 대기), 부하 · 다중 호스트 시계, 실제 Gemini 의 병렬 tool 호출 수 · 위치 기반 서명 블록, 통합 테스트 반복 실행(간헐 실패).

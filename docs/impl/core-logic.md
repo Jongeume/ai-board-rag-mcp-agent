@@ -40,7 +40,7 @@ flowchart LR
 | `app/agent/graph.py:232-306` | `execute_calls` | 호출마다 가드레일 : 같은 호출 차단(247-248) · tool 별 3회 상한(249-250) · 댓글 요약 대상 글 검사(254-264) → 실행. 실패가 칸을 막으면 "다른 tool 로 채울 수 있음 / 더 시도할 수 없음" 을 붙인다(273-287) |
 | `app/agent/graph.py:146-161` | `_tool_response` | tool 하나를 MCP 로 부르고 응답을 `{"ok": ...}` 로 맞춘다 (LLM · 색인 오류 → `upstream_error`) |
 | `app/agent/graph.py:308-312` | `run_tools` | LLM 이 고른 호출을 `source="llm"` 으로 실행하고 반복 수를 1 올린다 (반복 1회 = 선택 1번 + 실행) |
-| `app/agent/graph.py:352-375` | `check_result` | 빈 칸을 계산한다. 채울 tool 이 모두 막힌 칸은 `unfillable` 로 빼고(357-366), 남은 빈 칸 · 최근 실패 · 남은 반복을 알림 메시지로 tool 결과 **뒤에** 넣는다(370-371) |
+| `app/agent/graph.py:352-375` | `check_result` | 빈 칸을 계산한다. 채울 tool 이 모두 막힌 칸은 `unfillable` 로 빼고(357-365), 남은 빈 칸 · 최근 실패 · 남은 반복을 알림 메시지로 tool 결과 **뒤에** 넣는다(370-371) |
 | `app/agent/graph.py:64-72` | `_slot_notice` | 그 알림 메시지(빈 칸 · 실패 이유 · 남은 반복)를 만든다 |
 | `app/agent/graph.py:398-408` | `after_selection` · `after_check` | 다음 노드 결정. 빈 칸 있고 반복 < 8 이면 다시 `select_tool`, 아니면 `compose` |
 | `app/agent/graph.py:377-396` | `compose` | 상한 도달이면 "최대 반복(8회)…" + 빈 칸마다 "확인하지 못함"(379-381). 코드로 보충하지 않는다 (D4) |

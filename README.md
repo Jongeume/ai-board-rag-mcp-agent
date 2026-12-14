@@ -43,7 +43,8 @@ python -m venv .venv
 ```
 
 - `--reset` 은 기존 글과 댓글을 지우고 테이블을 다시 만든다. 처음이면 빼도 된다 (이미 글이 있으면 멈추고 안내한다).
-- `build_index.py` 는 임베딩을 하지 않는다. 모든 글의 색인 작업을 대기열(`index_jobs`)에 넣을 뿐이고, 실제 임베딩은 다음 단계의 워커가 한다. 다시 실행하면 전체를 다시 색인한다 (글 수만큼 임베딩 호출).
+- 둘 다 임베딩을 하지 않는다. 색인 작업을 대기열(`index_jobs`)에 넣을 뿐이고, 실제 임베딩은 다음 단계의 워커가 한다.
+- seed 는 글을 넣으면서 이미 글마다 작업을 등록하므로, 바로 뒤의 `build_index.py` 는 "0개 등록" 을 출력한다 (정상). `build_index.py` 는 작업이 없는 글을 등록할 때 · 임베딩 모델을 바꿨을 때 쓴다. 다시 실행하면 전체를 다시 색인한다 (글 수만큼 임베딩 호출).
 
 ### 5. 색인 워커 실행 (별도 터미널)
 
@@ -63,7 +64,7 @@ python -m venv .venv
 
 - 주소 `http://127.0.0.1:5000`. 글쓰기 화면(`/new`)의 **AI로 점검** 이 통합 시나리오다.
 - ‘아직 색인 중인 글 N개’ 는 색인이 없거나 최근 변경이 아직 반영되지 않은 글 수다. 그중 대기 · 실행 중 작업이 없고 영구 실패한 작업이 있는 글은 ‘색인 실패 N개’ 로 따로 보인다. 댓글을 달거나 `build_index.py` 를 다시 돌리면 색인 중으로 돌아간다.
-- PostgreSQL 이 꺼져 있으면 API 는 503 과 “데이터베이스에 연결할 수 없습니다” 안내를 돌려준다.
+- PostgreSQL 이 꺼진 채로는 웹 서버가 켜지지 않는다 (시작할 때 스키마를 확인한다). 실행 중에 꺼지면 `/api/posts` 류 · `/api/rag/ask` 는 503 과 “데이터베이스에 연결할 수 없습니다” 안내를 돌려주고, `/api/agent/run` 은 200 에 tool 실패(`failures`)로 보고한다.
 
 ### 7. 테스트
 
@@ -98,6 +99,12 @@ node --test tests/test_new_check.js                     # 화면 JS 단위
 | `quick-checks` | `dev` 대상 PR | ruff, 단위 테스트, `node --test` |
 | `full-checks` | `main` 대상 PR · `main` push · PR 에 `full-checks` 라벨 · 수동 | PostgreSQL + pgvector 서비스 컨테이너에서 전체 테스트 |
 | `smoke` | 수동 · PR 에 `real-smoke` 라벨 | 저장소 시크릿 `GEMINI_API_KEY` 로 seed 30개 색인 → `scripts/agent_smoke.py` 로 `check_draft` · `rag_qa` · `thread_summary` 1회씩 → 로그를 `smoke-logs` artifact 로 (로그에 키가 있으면 실패) |
+
+실제 Gemini 스모크 실행법 :
+
+1. 시크릿 등록 (한 번) — 값이 화면에 남지 않게 표준입력으로 넘긴다 : `gh secret set GEMINI_API_KEY --repo <owner>/<repo>` 를 실행하고 키를 붙여 넣는다.
+2. 실행 — Actions 탭에서 `smoke` → Run workflow (기본 브랜치에 워크플로가 있어야 함), 또는 `gh workflow run smoke --ref <브랜치>`, 또는 PR 에 `real-smoke` 라벨을 붙인다 (라벨이 붙어 있는 동안은 push 할 때마다 다시 돌아 Gemini 할당량을 쓴다).
+3. 결과 — 실행 페이지의 `smoke-logs` artifact (`summary.jsonl` 에 요청별 tool · 반복 · 빈 칸, `agent_runs.jsonl` · `tool_calls.jsonl` 에 단계 로그). 빈 칸이 있어도 요청 예외가 없으면 워크플로는 성공이다.
 
 ## 화면과 API
 
