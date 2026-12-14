@@ -11,9 +11,6 @@ from app.db import REPO_ROOT
 from app.rag import embeddings
 from tests.fakes import FakeToolModel, SAMPLE_POSTS, fake_embed, fake_generate_factory, make_index, seed_sample_posts
 
-pytestmark = pytest.mark.integration
-
-
 EXAMPLE = "프로세스와 스레드 차이를 공부했는데 문맥 교환 비용이 아직 헷갈립니다. 이 질문을 게시판에 올려도 될까요?"
 RESULT_KEYS = {"run_id", "intent", "route_source", "answer", "tools_used", "failures", "steps", "result"}
 

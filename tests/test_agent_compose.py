@@ -17,9 +17,6 @@ from tests.fakes import (
 )
 
 
-pytestmark = pytest.mark.integration
-
-
 @pytest.fixture
 def ctx(app):
     ctx = replace(context_from_app(app), embed=fake_embed, generate=fake_generate_factory("가짜 답변"))

@@ -1,3 +1,4 @@
+import ast
 from configparser import ConfigParser
 from pathlib import Path
 
@@ -11,6 +12,24 @@ def test_pytest_uses_strict_markers():
     config.read(ROOT / "pytest.ini", encoding="utf-8")
 
     assert "--strict-markers" in config["pytest"].get("addopts", "").split()
+
+
+def test_agent_tests_have_no_file_level_integration_mark():
+    marked_files = []
+    for name in ("test_agent_graph.py", "test_agent_compose.py", "test_agent_api.py"):
+        path = ROOT / "tests" / name
+        module = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for statement in module.body:
+            if isinstance(statement, ast.Assign):
+                targets = statement.targets
+            elif isinstance(statement, (ast.AnnAssign, ast.AugAssign)):
+                targets = [statement.target]
+            else:
+                continue
+            if any(isinstance(target, ast.Name) and target.id == "pytestmark" for target in targets):
+                marked_files.append(f"{name}:{statement.lineno}")
+
+    assert not marked_files, f"Module-level pytestmark assignments: {', '.join(marked_files)}"
 
 
 def test_full_checks_workflow():

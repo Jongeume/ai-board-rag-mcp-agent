@@ -19,9 +19,6 @@ from tests.fakes import (
 )
 
 
-pytestmark = pytest.mark.integration
-
-
 @pytest.fixture
 def ctx(app):
     ctx = replace(context_from_app(app), embed=fake_embed, generate=fake_generate_factory("가짜 답변"))
@@ -53,7 +50,13 @@ def tool_result(message):
     return json.loads(message.text)
 
 
-def test_graph_shape_and_mermaid(ctx, capsys):
+def test_graph_shape_and_mermaid(capsys, tmp_path):
+    ctx = registry.ToolContext(
+        database_url="unused",
+        tool_log_path=tmp_path / "tool_calls.jsonl",
+        embed=fake_embed,
+        generate=fake_generate_factory("가짜 답변"),
+    )
     diagram = build_graph([], None, ctx).get_graph()
     assert set(diagram.nodes) == {
         "__start__", "classify", "select_tool", "run_tools", "check_result", "fallback", "compose", "__end__",
