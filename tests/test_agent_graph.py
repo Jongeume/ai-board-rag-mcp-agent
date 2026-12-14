@@ -131,6 +131,36 @@ def test_rag_qa_has_no_code_search_fallback(ctx, tmp_path):
     assert "답변 또는 후보: 확인하지 못함" in state["failures"]
 
 
+def test_rag_qa_blocked_rag_ask_still_allows_search_posts(ctx, tmp_path):
+    ctx = replace(ctx, index_path=tmp_path / "missing")
+    question = {"question": "TCP 찾아줘"}
+    state, _ = run(
+        ctx, tool_calls(("ask", "rag_ask", question)), tool_calls(("again", "rag_ask", question)),
+        tool_calls(("search", "search_posts", {"keyword": "TCP"})), "끝",
+        intent="rag_qa", request=question["question"],
+    )
+
+    assert "search_posts" in state["tools_used"]
+    assert "answer" not in state["unfillable"]
+    assert "답변 또는 후보: 확인하지 못함" not in state["failures"]
+    blocked = next(message for message in state["messages"]
+                   if isinstance(message, ToolMessage) and message.tool_call_id == "again")
+    assert tool_result(blocked)["error"] == {
+        "code": "blocked",
+        "message": "같은 호출 반복 차단: rag_ask (이 칸(답변 또는 후보)은 search_posts 로 채울 수 있음)",
+    }
+
+
+def test_repeated_same_failure_is_reported_once(ctx):
+    responses = [tool_calls((f"missing-{i}", "get_post", {"post_id": 999})) for i in range(10)]
+    state, _ = run(ctx, *responses, intent="rag_qa", max_steps=10)
+
+    assert len(state["steps"]) == 10
+    assert state["failures"].count("get_post: 게시글을 찾을 수 없습니다") == 1
+    assert state["failures"].count("get_post: 같은 호출 반복 차단: get_post") == 1
+    assert len(state["failures"]) == len(set(state["failures"]))
+
+
 def test_failed_mcp_tool_result_is_passed_to_the_next_selection(ctx):
     state, model = run(
         ctx, tool_calls(("missing", "get_post", {"post_id": 999})), "끝",
@@ -223,15 +253,14 @@ def test_iteration_limit_does_not_report_failure_when_all_slots_are_filled(ctx):
 
 
 def test_tool_limit_marks_slot_unfillable(ctx):
-    responses = [tool_calls((f"bad-{i}", "suggest_tags", {"title": f"bad-{i}"})) for i in range(4)]
+    responses = [tool_calls((f"bad-{i}", "suggest_tags", {"title": f"bad-{i}"})) for i in range(3)]
     state, _ = run(ctx, *responses, {"improved_title": "제목", "message": "안내"}, intent="writing_help")
 
-    assert state["iterations"] == 4
+    assert state["iterations"] == 3
     assert state["call_counts"]["suggest_tags"] == 3
-    reason = "tool 별 상한(3회) 차단: suggest_tags (이 칸(추천 태그)은 더 시도할 수 없음)"
+    reason = "tool 별 상한(3회)에 닿아 더 시도할 수 없음: suggest_tags"
     assert state["unfillable"] == {"tags": reason}
-    assert tool_result(state["messages"][-1])["error"] == {"code": "blocked", "message": reason}
-    assert f"suggest_tags: {reason}" in state["failures"]
+    assert state["failures"].count(reason) == 1
     assert "추천 태그: 확인하지 못함" in state["failures"]
 
 
@@ -256,6 +285,24 @@ def test_check_draft_notice_lists_related_details(ctx, min_score):
     assert all(step["source"] == "llm" and step["ok"] for step in state["steps"])
     assert not empty_slots(state, ctx.min_score)
     assert state["failures"] == []
+
+
+def test_slot_with_all_tools_at_limit_is_not_requested_again(ctx):
+    ctx = replace(ctx, min_score=0.55)
+    body = SAMPLE_POSTS[0]["body"]
+    lookups = [tool_calls((f"get-{i}", "get_post", {"post_id": i})) for i in (2, 3, 4)]
+    state, _ = run(
+        ctx, *lookups, tool_calls(
+            ("dup", "detect_duplicate", {"body": body}), ("tags", "suggest_tags", {"body": body}),
+        ), "끝", mode="check", draft={"body": body},
+    )
+
+    after_tags = next(i for i, message in enumerate(state["messages"])
+                      if isinstance(message, ToolMessage) and message.tool_call_id == "tags")
+    notices = [message.text for message in state["messages"][after_tags + 1:]
+               if isinstance(message, HumanMessage) and message.text.startswith("[빈 칸 알림]")]
+    assert not any(line.startswith("- 관련 글 상세") for notice in notices for line in notice.splitlines())
+    assert any("tool 별 상한(3회)에 닿아 더 시도할 수 없음" in failure for failure in state["failures"])
 
 
 def test_overlong_selection_runs_every_call(ctx):

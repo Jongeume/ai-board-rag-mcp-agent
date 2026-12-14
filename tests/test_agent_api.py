@@ -228,7 +228,6 @@ def test_agent_run_check_reports_unfillable_detail_after_unrelated_lookups(clien
     use_model(monkeypatch, FakeToolModel(messages=iter([
         tool_calls(*unrelated),
         tool_calls(("dup", "detect_duplicate", {"body": body}), ("tags", "suggest_tags", {"body": body})),
-        tool_calls(("detail", "get_post", {"post_id": 1})),
         {"improved_title": "새 제목", "message": "점검했습니다."},
     ])))
 
@@ -236,12 +235,10 @@ def test_agent_run_check_reports_unfillable_detail_after_unrelated_lookups(clien
 
     assert response.status_code == 200
     data = response.get_json()
-    assert [step["args"]["post_id"] for step in data["steps"][:3]] == [2, 3, 4]
-    assert all(step["ok"] for step in data["steps"][:3])
-    detail = data["steps"][-1]
-    assert (detail["tool"], detail["args"], detail["ok"]) == ("get_post", {"post_id": 1}, False)
-    assert "tool 별 상한(3회) 차단" in detail["summary"]
-    assert "더 시도할 수 없음" in detail["summary"]
+    lookups = [step for step in data["steps"] if step["tool"] == "get_post"]
+    assert [step["args"]["post_id"] for step in lookups] == [2, 3, 4]
+    assert all(step["ok"] for step in lookups)
+    assert "tool 별 상한(3회)에 닿아 더 시도할 수 없음: get_post" in data["failures"]
     assert "관련 글 상세 #1: 확인하지 못함" in data["failures"]
     assert data["result"]["related_posts"][0]["comment_count"] is None
 

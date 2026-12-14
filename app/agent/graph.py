@@ -25,6 +25,10 @@ logger = logging.getLogger(__name__)
 TOOL_LIMIT = 3
 
 
+class _GraphState(AgentState, total=False):
+    blocked_slot_tools: dict[str, set[str]]
+
+
 def _log(state, node, kind="node", **fields):
     key = "AGENT_LOG_PATH"
     configured = current_app.config.get(key) if has_app_context() else os.getenv(key)
@@ -48,6 +52,10 @@ def _log_final(state, node, min_score):
 
 def _open_slots(state, min_score):
     return [slot for slot in empty_slots(state, min_score) if slot["key"] not in state["unfillable"]]
+
+
+def _new_failures(existing, failures):
+    return [failure for failure in dict.fromkeys(failures) if failure not in existing]
 
 
 def _slot_notice(slots, failures, remaining):
@@ -164,7 +172,7 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=8):
         return {
             "messages": messages, "selection": selection, "reminder_pending": remind,
             "reminded": state["reminded"] or remind, "recent_failures": failures,
-            "failures": [failure for failure in dict.fromkeys(failures) if failure not in state["failures"]],
+            "failures": _new_failures(state["failures"], failures),
         }
 
     async def run_tools(state):
@@ -172,6 +180,7 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=8):
         seen = state["seen_calls"].copy()
         counts = state["call_counts"].copy()
         unfillable = state["unfillable"].copy()
+        blocked_slot_tools = state.get("blocked_slot_tools", {}).copy()
         tools_used = state["tools_used"].copy()
         steps = state["steps"].copy()
         messages, failures = [], []
@@ -208,11 +217,20 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=8):
                     tools_used.append(name)
             else:
                 if slot is not None and response["error"]["code"] in ("blocked", "not_found"):
-                    summary += f" (이 칸({slot['label']})은 더 시도할 수 없음)"
+                    blocked = blocked_slot_tools.get(slot["key"], set()) | {name}
+                    blocked_slot_tools[slot["key"]] = blocked
+                    remaining_tools = [
+                        tool_name for tool_name in slot["tools"]
+                        if tool_name not in blocked and counts.get(tool_name, 0) < TOOL_LIMIT
+                    ]
+                    if remaining_tools:
+                        summary += f" (이 칸({slot['label']})은 {', '.join(remaining_tools)} 로 채울 수 있음)"
+                    else:
+                        summary += f" (이 칸({slot['label']})은 더 시도할 수 없음)"
+                        unfillable[slot["key"]] = summary
+                        if state["intent"] == "check_draft" and slot["key"] == "duplicate":
+                            unfillable["detail"] = summary
                     response["error"]["message"] = summary
-                    unfillable[slot["key"]] = summary
-                    if state["intent"] == "check_draft" and slot["key"] == "duplicate":
-                        unfillable["detail"] = summary
                 failures.append(f"{name}: {summary}")
             messages.append(ToolMessage(
                 content=json.dumps(response, ensure_ascii=False), name=name, tool_call_id=call["id"],
@@ -226,29 +244,49 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=8):
         _log(state, "run_tools", args=json.dumps([call["args"] for call in calls], ensure_ascii=False)[:200])
         return {
             "messages": messages, "seen_calls": seen, "call_counts": counts, "unfillable": unfillable,
+            "blocked_slot_tools": blocked_slot_tools,
             "iterations": state["iterations"] + 1, "steps": steps[len(state["steps"]):],
-            "tools_used": tools_used, "failures": failures, "recent_failures": [*state["recent_failures"], *failures],
+            "tools_used": tools_used, "failures": _new_failures(state["failures"], failures),
+            "recent_failures": [*state["recent_failures"], *dict.fromkeys(failures)],
         }
 
     def check_result(state):
         iterations = state["iterations"] + (state["selection"] == "invalid")
-        slots = _open_slots(state, ctx.min_score)
+        unfillable = state["unfillable"].copy()
+        slots, failures = [], []
+        for slot in _open_slots(state, ctx.min_score):
+            blocked = state.get("blocked_slot_tools", {}).get(slot["key"], set())
+            at_limit = [name for name in slot["tools"] if state["call_counts"].get(name, 0) >= TOOL_LIMIT]
+            if not all(name in blocked or name in at_limit for name in slot["tools"]):
+                slots.append(slot)
+                continue
+            exhausted = ", ".join(at_limit)
+            reason = f"tool 별 상한({TOOL_LIMIT}회)에 닿아 더 시도할 수 없음: {exhausted}"
+            unfillable[slot["key"]] = reason
+            failures.append(reason)
+
+        recent = [*state["recent_failures"], *_new_failures(state["recent_failures"], failures)]
         _log(state, "check_result", iterations=iterations)
         messages = []
         if slots and iterations < max_steps:
-            messages.append(_slot_notice(slots, state["recent_failures"], max_steps - iterations))
-        return {"iterations": iterations, "messages": messages}
+            messages.append(_slot_notice(slots, recent, max_steps - iterations))
+        return {
+            "iterations": iterations, "messages": messages, "unfillable": unfillable,
+            "failures": _new_failures(state["failures"], failures), "recent_failures": recent,
+        }
 
     def compose(state):
         failures = []
         if state["iterations"] >= max_steps and _open_slots(state, ctx.min_score):
             failures.append(f"최대 반복({max_steps}회)에 도달해 멈췄습니다")
         failures.extend(f"{slot['label']}: 확인하지 못함" for slot in empty_slots(state, ctx.min_score))
+        failures = _new_failures(state["failures"], failures)
         merged = {**state, "failures": [*state["failures"], *failures]}
         composed = composer.compose_answer(merged, model, ctx.min_score)
+        compose_failures = _new_failures(merged["failures"], composed["failures"])
         _log(state, "compose")
-        _log_final({**merged, "failures": [*merged["failures"], *composed["failures"]]}, "compose", ctx.min_score)
-        return {**composed, "failures": [*failures, *composed["failures"]]}
+        _log_final({**merged, "failures": [*merged["failures"], *compose_failures]}, "compose", ctx.min_score)
+        return {**composed, "failures": [*failures, *compose_failures]}
 
     def after_selection(state):
         if state["reminder_pending"]:
@@ -260,7 +298,7 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=8):
             return "빈 칸 있음"
         return "완료 또는 상한"
 
-    graph = StateGraph(AgentState)
+    graph = StateGraph(_GraphState)
     graph.add_node("classify", classify)
     graph.add_node("select_tool", select_tool)
     graph.add_node("run_tools", run_tools)
