@@ -43,7 +43,7 @@ class ToolSpec:
 _TOOLS = {definition[0]: ToolSpec(*definition) for definition in tools.TOOL_DEFINITIONS}
 
 
-def _context_from_settings(settings: Mapping, db_path: str) -> ToolContext:
+def _context_from_settings(settings: Mapping, db_path: str, index_path: str = "") -> ToolContext:
     def path(key: str) -> str:
         value = str(settings.get(key) or "").strip() or _AI_DEFAULTS[key]
         return db.resolve_repo_path(value)
@@ -58,7 +58,7 @@ def _context_from_settings(settings: Mapping, db_path: str) -> ToolContext:
 
     return ToolContext(
         db_path=db_path,
-        index_path=path("RAG_INDEX_PATH"),
+        index_path=index_path or db_path,
         tool_log_path=path("TOOL_LOG_PATH"),
         embed=lambda texts, task: embeddings.embed_texts(texts, task),
         generate=lambda prompt: llm.generate(prompt),
@@ -71,7 +71,8 @@ def _context_from_settings(settings: Mapping, db_path: str) -> ToolContext:
 def context_from_app(app: Flask) -> ToolContext:
     value = str(app.config.get("DATABASE") or "").strip()
     db_path = value or db.default_database_url()
-    return _context_from_settings(app.config, db_path)
+    index_path = str(app.config.get("RAG_INDEX_PATH") or "").strip()
+    return _context_from_settings(app.config, db_path, index_path)
 
 
 def context_from_env() -> ToolContext:

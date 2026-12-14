@@ -13,7 +13,6 @@ from .rag.embeddings import DEFAULT_EMBED_MODEL
 
 
 _AI_PATH_DEFAULTS = {
-    "RAG_INDEX_PATH": "data/chroma",
     "TOOL_LOG_PATH": "data/logs/tool_calls.jsonl",
     "AGENT_LOG_PATH": "data/logs/agent_runs.jsonl",
 }
@@ -44,6 +43,7 @@ def create_app(config: dict | None = None) -> Flask:
     app.config.from_mapping({key: os.getenv(key, "").strip() or default for key, default in _AI_DEFAULTS.items()})
     if config is not None:
         app.config.update(config)
+    app.config.setdefault("RAG_INDEX_PATH", app.config["DATABASE"])
     for key in _AI_PATH_DEFAULTS:
         app.config[key] = resolve_repo_path(str(app.config[key]))
 

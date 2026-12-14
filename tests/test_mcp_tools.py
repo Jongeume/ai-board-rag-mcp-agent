@@ -199,6 +199,7 @@ def test_suggest_tags_sums_scores_and_filters_tags_missing_from_db(ctx, monkeypa
 
 @pytest.mark.parametrize("name", ["suggest_tags", "detect_duplicate"])
 def test_draft_tools_report_missing_index(ctx, name):
+    seed_sample_posts(ctx.db_path)
     assert call_tool(name, {"body": "초안"}, replace(ctx, embed=fake_embed)) == {
         "ok": False,
         "error": {
@@ -343,7 +344,7 @@ def test_context_helpers_agree_on_defaults(app, tmp_path, monkeypatch, empty):
 
     for ctx in (context_from_app(app), context_from_env()):
         assert ctx.db_path == db.DEFAULT_DATABASE_URL
-        assert Path(ctx.index_path) == tmp_path / "data" / "chroma"
+        assert ctx.index_path == ctx.db_path
         assert Path(ctx.tool_log_path) == tmp_path / "data" / "logs" / "tool_calls.jsonl"
         assert (ctx.min_score, ctx.dup_high, ctx.dup_medium) == (0.67, 0.85, 0.70)
     assert not (tmp_path / "data").exists()
@@ -351,8 +352,9 @@ def test_context_helpers_agree_on_defaults(app, tmp_path, monkeypatch, empty):
 
 def test_context_helpers_resolve_overrides_and_use_late_ai_bindings(app, tmp_path, monkeypatch):
     monkeypatch.setattr(db, "REPO_ROOT", tmp_path)
+    index_url = "postgresql://board:board@localhost/index"
     settings = {
-        "RAG_INDEX_PATH": "custom/chroma", "TOOL_LOG_PATH": "custom/logs/calls.jsonl",
+        "RAG_INDEX_PATH": index_url, "TOOL_LOG_PATH": "custom/logs/calls.jsonl",
         "RAG_MIN_SCORE": "0.6", "DUP_HIGH": "0.9", "DUP_MEDIUM": "0.8",
     }
     for key, value in settings.items():
@@ -361,6 +363,8 @@ def test_context_helpers_resolve_overrides_and_use_late_ai_bindings(app, tmp_pat
     monkeypatch.setenv("DATABASE_URL", url)
     app.config.update(settings, DATABASE=url)
     contexts = (context_from_app(app), context_from_env())
+    assert contexts[0].index_path == index_url
+    assert contexts[1].index_path == url
 
     fake_embed = Mock(return_value=[[1.0]])
     fake_generate = Mock(return_value="가짜 답변")
@@ -368,7 +372,6 @@ def test_context_helpers_resolve_overrides_and_use_late_ai_bindings(app, tmp_pat
     monkeypatch.setattr(llm, "generate", fake_generate)
     for ctx in contexts:
         assert ctx.db_path == url
-        assert Path(ctx.index_path) == tmp_path / "custom" / "chroma"
         assert Path(ctx.tool_log_path) == tmp_path / "custom" / "logs" / "calls.jsonl"
         assert (ctx.min_score, ctx.dup_high, ctx.dup_medium) == (0.6, 0.9, 0.8)
         assert ctx.embed(["질문"], "query") == [[1.0]]

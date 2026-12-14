@@ -1,3 +1,4 @@
+import hashlib
 import math
 from contextlib import closing
 from typing import Iterator
@@ -117,6 +118,21 @@ def fake_embed(texts: list[str], task: str) -> list[list[float]]:
         vector.append(0.1 if remainder.strip() else 0.0)
         if not any(vector):
             vector[-1] = 1.0
+        norm = math.hypot(*vector)
+        padding = [0.0] * (store.EMBED_DIM - len(vector))
+        vectors.append([value / norm for value in vector] + padding)
+    return vectors
+
+
+def hash_embed(texts: list[str], task: str) -> list[list[float]]:
+    vectors = []
+    for text in texts:
+        vector = [0.0] * store.EMBED_DIM
+        for start in range(max(1, len(text) - 1)):
+            bigram = text[start:start + 2].encode("utf-8")
+            digest = hashlib.blake2b(bigram, digest_size=8).digest()
+            bucket = int.from_bytes(digest, "big") % store.EMBED_DIM
+            vector[bucket] += 1.0
         norm = math.hypot(*vector)
         vectors.append([value / norm for value in vector])
     return vectors
