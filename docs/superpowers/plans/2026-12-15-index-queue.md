@@ -203,3 +203,34 @@
 - [ ] **Step 2: 구현** — 위대로.
 - [ ] **Step 3: 통과 확인** — `.venv/Scripts/python -m ruff check . && .venv/Scripts/python -m pytest -q -p no:cacheprovider -m "not integration"` 통과, 새 DB 테스트 `--collect-only -m integration` 에 나옴. 통합 결과는 PR full-checks.
 - [ ] **Step 4: 커밋** (Claude) — `fix: 커밋 전 댓글 · 거꾸로 가는 updated_at 으로 색인이 빠지는 경쟁 조건, SKIP LOCKED 테스트`
+
+---
+
+## 추가 Task (12-14, 주인 결정)
+
+근거 : 결정문 `.ai/runs/index-queue/fix-1/decision.md`, 설계 1.3 · 2.2-3 · 2.3 C · F 의 "주인 결정 12-14" 줄.
+
+### Task 6: 색인 실패 글 따로 세기 · 서버 재시도 지연 상한 300초
+
+**Files:** Modify `app/rag/jobs.py`, `app/mcp/tools.py` (`detect_duplicate`), `app/agent/compose.py` (`_duplicate_parts` · 결과에 `failed_index_count` 전달만 — 이 Task 에 한해 허용), `static/js/new.js` (표시 한 줄 — 이 Task 에 한해 허용), `app/rag/retry.py`, `scripts/build_index.py` (출력에 실패 수), `README.md` (실행 절의 "아직 색인 중" 설명 옆에 "색인 실패" 한 줄)
+Tests: `tests/test_retry.py`, `tests/test_index_jobs.py`, `tests/test_mcp_tools.py`, `tests/test_agent_compose.py` (결과 키 집합에 `failed_index_count` 추가만), `tests/test_new_check.js`, `tests/test_worker.py`
+
+**Interfaces:**
+- "실패 글" 정의 : 글의 최신 작업(`index_jobs` 에서 그 글의 `id` 최대 행)이 `status = 'failed'`.
+- `jobs.pending_index_count(conn) -> int` — 색인 대기 글(`indexed_at IS NULL OR updated_at > indexed_at`) 중 최신 작업이 `failed` 가 **아닌** 글 수 (작업이 없는 글 포함).
+- `jobs.failed_index_count(conn) -> int` — 색인 대기 글 중 최신 작업이 `failed` 인 글 수.
+- `detect_duplicate` 반환에 `"failed_index_count": int` 추가 (`hits` 없을 때 포함). compose 의 check_draft · duplicate_check 결과에 `failed_index_count` (detect_duplicate 결과가 없으면 `None`, `pending_index_count` 와 같은 규칙).
+- 화면 (`static/js/new.js`) : `result.failed_index_count > 0` 이면 중복 줄 끝에 ` · 색인 실패 ${N}개` (색인 중 표시 뒤).
+- `retry.MAX_SERVER_DELAY = 300.0`; `server_retry_delay` 가 돌려주는 값은 `min(값, MAX_SERVER_DELAY)`. 기다림은 워커가 잠드는 것이 아니라 `next_run_at` 재예약이므로 임대(`LEASE_SECONDS = 300`)와 무관 — `Worker` 는 바꾸지 않는다.
+- `build_index.py` 출력 : `"색인 작업 {n}개 등록 (게시글 {total}개, 색인 대기 {pending}개, 색인 실패 {failed}개). scripts/worker.py 로 처리하세요"` — 단, 작업 등록 뒤 계산하므로 다시 등록된 실패 글은 대기로 센다.
+
+- [ ] **Step 1: 테스트**
+  - 단위 `test_server_retry_delay_is_capped` (`tests/test_retry.py`) : RetryInfo `"3600s"` → `300.0`; `Retry-After: 900` → `300.0`; `"17s"` → `17.0`; `next_step` 에 `retry_after=3600` 이 아닌 잘린 값이 쓰임.
+  - 통합 `test_failed_post_counts_as_failed_not_pending` (`tests/test_index_jobs.py`) : 색인된 상태에서 새 글 1개 → 작업을 워커로 `failed` 로 만듦 (`Worker(pg_url, embed=embeddings.embed_texts)`, 키 없음) → `pending_index_count == 0`, `failed_index_count == 1` → 그 글에 댓글 → `pending == 1`, `failed == 0` → `fakes.drain` → 둘 다 0.
+  - 통합 `test_detect_duplicate_reports_failed_index_count` (`tests/test_mcp_tools.py`) : 위와 같은 상태에서 결과 `pending_index_count == 0`, `failed_index_count == 1`. 기존 `pending_index_count` 단언 테스트들은 그대로 두고 결과 키 집합 단언에만 키 추가.
+  - 통합 `test_ai_check_shows_failed_index_count` (`tests/test_index_jobs.py`) : F3 과 같은 준비로 실패 글 1개 상태에서 "AI로 점검" → `result["failed_index_count"] == 1`, `result["pending_index_count"] == 0`.
+  - 통합 `test_server_delay_over_lease_reschedules_without_sleep` (`tests/test_worker.py`) : RetryInfo `"3600s"` 429 → `run_once() == "retry"`, `next_run_at == clock() + 300s`, `locked_until IS NULL`, `status == 'pending'`, 주입한 `sleep` 이 한 번도 불리지 않음.
+  - node (`tests/test_new_check.js`) : `failed_index_count` 2 · 0 · null 각각 — 2 일 때만 ` · 색인 실패 2개` 가 줄 끝에, pending 3 과 함께면 `· 아직 색인 중인 글 3개 · 색인 실패 2개`.
+- [ ] **Step 2: 구현** — 위대로.
+- [ ] **Step 3: 통과 확인** — `.venv/Scripts/python -m ruff check . && .venv/Scripts/python -m pytest -q -p no:cacheprovider -m "not integration"` 와 `node --test tests/test_new_check.js` 통과, 새 DB 테스트 `--collect-only -m integration` 에 나옴. 통합 결과는 PR full-checks.
+- [ ] **Step 4: 커밋** (Claude) — `feat: 색인 실패 글을 따로 세어 "색인 실패 N개" 표시, 서버 재시도 지연 상한 300초 (주인 결정 12-14)`
