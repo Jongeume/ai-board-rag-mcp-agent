@@ -210,3 +210,24 @@ check_result ─ 알릴 빈 칸 있음 · iterations < max_steps → select_tool
 - 하네스 : `.ai/project.json` 의 `branch` 를 `feat/agent-goal-loop` 로, `extraChecks` 에 `node --test tests/test_new_check.js` (커밋하지 않음). Task 마다 하네스가 빠른 묶음을 돌리고 통과분만 커밋.
 - 독립 검증 : 구현(Codex)과 다른 맥락 — opus-critic. 넘기는 것은 설계 · 요구사항 위치와 실행 방법만. 기록 `.ai/runs/agent-goal-loop/`.
 - 스모크 : `data/` 에 seed · 색인을 만든 뒤 `scripts/agent_smoke.py --out .ai/runs/agent-goal-loop/smoke`. 함수 호출 · 응답 짝 · thought signature 오류가 없는지와 빈 칸으로 끝난 실행 수를 본다.
+
+### Task 5: 독립 검증 후속 수정 (`.ai/runs/agent-goal-loop/verify-opus.md` H1 · M1 · M3 · L1)
+
+**Files:**
+- Modify: `app/agent/graph.py`, `README.md` (91행 근처 "필수 도구 몫의 단계를 남기고 규칙으로 직접 부르게 했다" 문장)
+- Test: `tests/test_agent_graph.py`
+
+규칙 (설계 1.2 · 1.3 그대로 — Task 3 규칙 5 를 고친다):
+
+1. **H1** — 칸의 `tools` 가 여럿이면 (rag_qa `answer` = `rag_ask` · `search_posts`) 호출 하나가 차단 · 영구 오류여도 칸을 채울 수 없는 칸으로 두지 않는다. 그 칸의 **모든** tool 이 막혔을 때만 (같은 tool 이 tool 별 3회 상한에 닿았거나, 그 tool 의 호출이 차단 · 영구 오류를 받음) `unfillable` 에 넣는다. 응답 메시지의 "더 시도할 수 없음" 꼬리도 그때만 붙인다. 나머지 tool 이 남았으면 꼬리 대신 ` (이 칸(<label>)은 <남은 tool 들> 로 채울 수 있음)` 을 붙인다.
+2. **M1** — `check_result` 에서, 알릴 빈 칸 중 채울 tool 이 **모두** tool 별 3회 상한(`call_counts`)에 닿은 칸은 알림 전에 `unfillable[key] = "tool 별 상한(3회)에 닿아 더 시도할 수 없음: <tools>"` 로 두고 그 문장을 `failures` 에 한 줄 남긴다 (알림이 막힌 tool 을 계속 요구하지 않게).
+3. **L1** — 상태에 새로 들어가는 `failures` 는 이미 있는 문장과 같으면 넣지 않는다 (`run_tools` · `check_result` · `compose` 모두. select_tool 은 이미 그렇게 한다).
+4. **M3** — README 의 낡은 문장을 빈 칸 알림 기준으로 고친다.
+
+- [ ] **Step 1: 실패하는 테스트** (`tests/test_agent_graph.py`)
+  - `test_rag_qa_blocked_rag_ask_still_allows_search_posts` : 색인 없음(또는 `rag_ask` 실패), 모델 선택 `rag_ask(q)` → 같은 `rag_ask(q)` (같은 호출 차단) → `search_posts({"keyword": "TCP"})` → "끝". `search_posts` 가 실행되어 `tools_used` 에 있고, `unfillable` 에 `answer` 없음, `failures` 에 `답변 또는 후보: 확인하지 못함` 없음.
+  - `test_slot_with_all_tools_at_limit_is_not_requested_again` : check_draft, 모델이 `get_post` 를 관련 글이 아닌 번호로 3회 쓴 뒤 `detect_duplicate` · `suggest_tags` 를 부르고 끝냄 → 그 뒤 알림 메시지들에 `관련 글 상세` 줄이 없고, `failures` 에 `tool 별 상한(3회)에 닿아 더 시도할 수 없음` 이 든 줄이 있다.
+  - `test_repeated_same_failure_is_reported_once` : rag_qa, `get_post({"post_id": 999})` 를 10번 → `failures` 에서 같은 문장이 한 번씩만.
+- [ ] **Step 2: 실패 확인** — `.venv/Scripts/python -m pytest -q tests/test_agent_graph.py` 의 새 테스트 FAIL.
+- [ ] **Step 3: 구현** — 위 규칙 1~4.
+- [ ] **Step 4: 통과 확인** — 같은 명령 PASS, 기존 테스트도 PASS.
