@@ -170,6 +170,9 @@ class Worker:
             except psycopg.Error as error:
                 message = str(error).partition("\n")[0]
                 self.log(f"DB 오류: {message}")
+            except Exception as error:
+                message = str(error).partition("\n")[0]
+                self.log(f"작업 처리 오류: {type(error).__name__}: {message}")
             else:
                 if result != "idle":
                     continue

@@ -1,6 +1,7 @@
 import os
 from contextlib import closing
 
+import psycopg
 from dotenv import load_dotenv
 from flask import Flask, request
 from werkzeug.exceptions import HTTPException, InternalServerError
@@ -84,6 +85,9 @@ def create_app(config: dict | None = None) -> Flask:
     def handle_unexpected_error(error: Exception):
         if not _is_api_path(request.path):
             raise error
+
+        if isinstance(error, psycopg.OperationalError):
+            return {"error": "데이터베이스에 연결할 수 없습니다. PostgreSQL 이 켜져 있는지 확인하세요"}, 503
 
         app.logger.exception("Unexpected API error")
         return handle_http_error(InternalServerError())
