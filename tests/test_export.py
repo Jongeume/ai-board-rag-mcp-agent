@@ -15,6 +15,9 @@ from app.repo import list_posts, list_posts_full
 from app.seed import seed_database
 
 
+pytestmark = pytest.mark.integration
+
+
 SEED_FILE = str(REPO_ROOT / "seed" / "posts.json")
 BUILD_DOCS_SCRIPT = str(REPO_ROOT / "scripts" / "build_docs.py")
 

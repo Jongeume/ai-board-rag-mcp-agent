@@ -11,6 +11,9 @@ from app.mcp.registry import call_tool, context_from_app, list_tools
 from tests.fakes import SAMPLE_POSTS, seed_sample_posts
 
 
+pytestmark = pytest.mark.integration
+
+
 @pytest.fixture
 def ctx(app):
     ctx = context_from_app(app)

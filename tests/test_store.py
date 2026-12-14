@@ -11,6 +11,9 @@ from scripts import build_index as build_index_script
 from tests.fakes import SAMPLE_POSTS, fake_embed, make_index, seed_sample_posts
 
 
+pytestmark = pytest.mark.integration
+
+
 MISSING_MESSAGE = "검색 색인이 없습니다. scripts/build_index.py 를 먼저 실행하세요"
 MISMATCH_MESSAGE = "검색 색인이 현재 임베딩 설정과 맞지 않습니다. scripts/build_index.py 로 다시 만드세요"
 

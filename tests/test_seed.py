@@ -10,6 +10,9 @@ from app.repo import create_post, get_post, list_posts
 from app.seed import SeedError, seed_database
 
 
+pytestmark = pytest.mark.integration
+
+
 TODAY = date(2026, 12, 11)
 SEED_FILE = str(REPO_ROOT / "seed" / "posts.json")
 
