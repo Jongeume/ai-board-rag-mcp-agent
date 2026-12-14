@@ -325,7 +325,8 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=8):
         merged = {**state, "failures": [*state["failures"], *failures]}
         composed = composer.compose_answer(merged, model, ctx.min_score)
         if fallback_step := next((step for step in state["steps"] if step["source"] == "fallback"), None):
-            notice = f"모델을 쓸 수 없어 기본 tool({fallback_step['tool']})로 대신했습니다."
+            notice = (f"모델을 쓸 수 없어 기본 tool({fallback_step['tool']})로 대신했습니다." if fallback_step["ok"]
+                      else f"모델을 쓸 수 없어 기본 tool({fallback_step['tool']})을 시도했지만 실패했습니다.")
             composed["answer"] = f"{notice}\n{composed['answer']}"
         compose_failures = _new_failures(merged["failures"], composed["failures"])
         _log(state, "compose")
