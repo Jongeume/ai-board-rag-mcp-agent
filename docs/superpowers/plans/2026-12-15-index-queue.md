@@ -234,3 +234,23 @@ Tests: `tests/test_retry.py`, `tests/test_index_jobs.py`, `tests/test_mcp_tools.
 - [ ] **Step 2: 구현** — 위대로.
 - [ ] **Step 3: 통과 확인** — `.venv/Scripts/python -m ruff check . && .venv/Scripts/python -m pytest -q -p no:cacheprovider -m "not integration"` 와 `node --test tests/test_new_check.js` 통과, 새 DB 테스트 `--collect-only -m integration` 에 나옴. 통합 결과는 PR full-checks.
 - [ ] **Step 4: 커밋** (Claude) — `feat: 색인 실패 글을 따로 세어 "색인 실패 N개" 표시, 서버 재시도 지연 상한 300초 (주인 결정 12-14)`
+
+### Task 7: 실패 글 정의를 "살아 있는 작업 없음"으로 좁힘 (fix-1 검증 중간)
+
+근거 : `.ai/runs/index-queue/fix-1/verify-opus.md`. 재시도는 같은 작업 행을 pending 으로 되돌리므로 "id 최대 = failed" 만으로는 살아 있는 작업이 있는 글도 실패로 센다.
+
+**Files:** Modify `app/rag/jobs.py` (`index_counts`), `scripts/build_index.py`, `README.md` (Task 6 에서 넣은 "색인 실패" 줄), Tests `tests/test_index_jobs.py`, `tests/test_agent_compose.py` (단언 추가만), `tests/test_retry.py`, `tests/test_worker.py` (build_index 출력)
+
+- 실패 글 : 색인 대기 글(`indexed_at IS NULL OR updated_at > indexed_at`) 중 **`pending` · `running` 작업이 하나도 없고** 최신 작업(id 최대)이 `failed` 인 글. 그 밖의 색인 대기 글은 모두 pending 으로 센다 (작업 없는 글 포함). 반환 모양 그대로.
+- `build_index.py` : 실패 수는 `enqueue_all` **전에** 센 값으로 출력 — `"색인 작업 {n}개 등록 (게시글 {total}개, 색인 대기 {pending}개, 다시 등록한 색인 실패 {failed}개). scripts/worker.py 로 처리하세요"` (pending 은 등록 뒤 값).
+- README 줄 : "글을 다시 저장하거나 댓글을 달면" → "댓글을 달거나 `scripts/build_index.py` 를 다시 실행하면" (글 수정 기능은 없음).
+
+- [ ] **Step 1: 테스트** (DB 테스트는 integration)
+  - `test_failed_with_live_job_counts_as_pending` : 같은 글에 SQL 로 작업 두 행 — id 작은 쪽 `pending` (next_run_at 미래), id 큰 쪽 `failed` → `index_counts == (1, 0)`. 작은 쪽을 `running` 으로 바꿔도 `(1, 0)`.
+  - `test_index_counts_edge_cases` : 작업이 하나도 없는 미색인 글(SQL 로 작업 삭제) → pending 으로 셈; 색인된 글(`indexed_at = updated_at`)에 failed 작업만 있음 → 어느 쪽에도 안 셈; 옛 색인이 있고 그 뒤 댓글로 낡았으며 최신 작업이 failed · 살아 있는 작업 없음 → failed 로 셈; 최신 작업이 `done` (+ `last_error` "새 작업으로 넘김: …") 이고 살아 있는 작업 없는 낡은 글 → pending 으로 셈.
+  - `test_build_index_reports_failed_before_requeue` (`tests/test_worker.py`) : 실패 글 1개 상태에서 `build_index.main(["--db", pg_url])` 출력에 `"다시 등록한 색인 실패 1개"`, 그 뒤 `index_counts` 의 failed == 0.
+  - `tests/test_agent_compose.py` : 중복 점검 결과가 없을 때 `state["result"]["failed_index_count"] is None` 단언 추가 (pending 단언 옆).
+  - `tests/test_retry.py` 단위 : `"300s"` → 300.0, `"300.5s"` → 300.0, `Retry-After: 299` → 299.0.
+- [ ] **Step 2: 구현** — 위대로.
+- [ ] **Step 3: 통과 확인** — Task 6 Step 3 과 같음.
+- [ ] **Step 4: 커밋** (Claude) — `fix: 살아 있는 작업이 있는 글은 색인 실패로 세지 않음, build_index 는 다시 등록한 실패 수를 출력`

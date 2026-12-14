@@ -1,0 +1,8 @@
+[
+  {
+    "id": "t7-failed-definition",
+    "title": "fix: 살아 있는 작업이 있는 글은 색인 실패로 세지 않음, build_index 는 다시 등록한 실패 수를 출력",
+    "body": "계획 docs/superpowers/plans/2026-12-15-index-queue.md Task 7 (fix-1 독립 검증 중간, 지휘 결정 12-14).\n\n구현 : Codex",
+    "prompt": "이 Task : 계획 docs/superpowers/plans/2026-12-15-index-queue.md 의 'Task 7: 실패 글 정의를 살아 있는 작업 없음으로 좁힘' 전부. 근거 .ai/runs/index-queue/fix-1/verify-opus.md, 결정문 .ai/runs/index-queue/fix-1/decision.md. app/agent/* · static/* · docs/impl/* 는 고치지 않는다 (tests/test_agent_compose.py 는 단언 추가만). 기존 테스트 단언 값을 바꾸지 않는다 — 단 build_index 출력 문구가 바뀌어 그 문자열을 단언하는 테스트는 새 문구에 맞춘다. 테스트 먼저 쓴다. 로컬에는 PostgreSQL 이 없어 integration 테스트를 실행할 수 없다 — --collect-only 로 수집만 확인한다. 통과 조건은 Task 7 Step 3. 가상환경 .venv. 커밋하지 않는다. 보고 : 바꾼 파일 · 실제 테스트 출력 · 계획과 다른 점."
+  }
+]
