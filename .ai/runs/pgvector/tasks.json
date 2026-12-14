@@ -1,0 +1,20 @@
+[
+  {
+    "id": "t1-pg-board",
+    "title": "feat: 게시판 저장소를 PostgreSQL 로 바꾸고 테스트마다 스키마로 격리",
+    "body": "계획 docs/superpowers/plans/2026-12-14-pgvector.md Task 1.\n- app/db.py : psycopg 3 연결, 스키마(posts · comments · tags · post_tags · chunks · index_jobs, HNSW), DATABASE_URL\n- repo · seed · export · 스크립트를 PostgreSQL 로, 검색 색인은 아직 Chroma\n- tests/conftest.py : db_path 고정물 → pg_url (테스트마다 스키마), DB 쓰는 테스트에 integration 자동 표시\n\n구현 : Codex",
+    "prompt": "이 Task : 계획의 'Task 1: 게시판 저장소를 PostgreSQL 로 (검색 색인은 아직 Chroma)' 전부 (Files · Interfaces · Step 1~4). 통과 조건은 계획 Task 1 Step 4 문장 그대로. 계획 : docs/superpowers/plans/2026-12-14-pgvector.md (먼저 'Global Constraints' 와 'Review Focus' 를 읽는다). 설계 : D:/ObsidianVaults/크래프톤정글/주차 학습/16주차/W16 2차 개선 설계 (초안).md 의 0장 D6 · 2.1 · 2.3 G · 3장. 지킬 것 : app/agent/* 와 tests/test_agent_*.py 는 고치지 않는다 (수정 없이 통과해야 함). 계획과 다르게 해야 하면 계획을 따르고 다른 점을 보고에 적는다. 테스트 DB : 로컬 Docker 컨테이너 board-pg (pgvector/pgvector:0.8.1-pg17, postgresql://board:board@localhost:5432, 테스트 DB board_test 는 conftest 가 자동 생성) 가 떠 있다. 샌드박스에서 localhost:5432 에 못 붙으면 그 사실과 실제 오류를 보고에 적고 구현은 계속한다. 가상환경은 .venv (psycopg 3.3.10 · pgvector 0.5.1 · ruff 0.17.7 설치됨). 커밋하지 않는다."
+  },
+  {
+    "id": "t2-pgvector-index",
+    "title": "feat: 검색 색인을 pgvector chunks 테이블과 HNSW 로 바꿈",
+    "body": "계획 docs/superpowers/plans/2026-12-14-pgvector.md Task 2.\n- store : 1 - (embedding <=> q) 점수, 글마다 최고 chunk (DISTINCT ON), HNSW 후보, embed_model 불일치 감지\n- RAG_INDEX_PATH · index_path 는 PostgreSQL URL (이름 정리는 agent-goal-loop merge 뒤)\n- G 묶음 : HNSW = 정확 검색 (seed 30), 모델 불일치, seed 30 초기 적재\n- chromadb 의존성 제거\n\n구현 : Codex",
+    "prompt": "이 Task : 계획의 'Task 2: 검색 색인을 pgvector chunks 로 (G 묶음)' 전부 (Files · Interfaces · Step 1~4). 통과 조건은 계획 Task 2 Step 4 문장 그대로. 임시 이름 규칙 주석 문구는 Global Constraints 그대로. 계획 : docs/superpowers/plans/2026-12-14-pgvector.md (먼저 'Global Constraints' 와 'Review Focus' 를 읽는다). 설계 : D:/ObsidianVaults/크래프톤정글/주차 학습/16주차/W16 2차 개선 설계 (초안).md 의 0장 D6 · 2.1 · 2.3 G · 3장. 지킬 것 : app/agent/* 와 tests/test_agent_*.py 는 고치지 않는다 (수정 없이 통과해야 함). 계획과 다르게 해야 하면 계획을 따르고 다른 점을 보고에 적는다. 테스트 DB : 로컬 Docker 컨테이너 board-pg (pgvector/pgvector:0.8.1-pg17, postgresql://board:board@localhost:5432, 테스트 DB board_test 는 conftest 가 자동 생성) 가 떠 있다. 샌드박스에서 localhost:5432 에 못 붙으면 그 사실과 실제 오류를 보고에 적고 구현은 계속한다. 가상환경은 .venv (psycopg 3.3.10 · pgvector 0.5.1 · ruff 0.17.7 설치됨). 커밋하지 않는다."
+  },
+  {
+    "id": "t3-ci-full",
+    "title": "ci: dev→main 전체 job 에 pgvector 서비스 컨테이너, marker 엄격 · 버전 고정",
+    "body": "계획 docs/superpowers/plans/2026-12-14-pgvector.md Task 3.\n- .github/workflows/full-checks.yml : job full-checks (PR → main · push main · workflow_dispatch)\n- pytest --strict-markers, ruff 0.17.7 · node 22 고정\n- README 실행 절 : docker 로 DB 띄우기, DATABASE_URL\n\n구현 : Codex",
+    "prompt": "이 Task : 계획의 'Task 3: CI 전체 job · marker 엄격 · 버전 고정 · README 실행 절' 전부 (Files · Interfaces · Step 1~4). 통과 조건은 계획 Task 3 Step 4 문장 그대로. README 는 실행 절만 고치고 docs/impl/* 는 건드리지 않는다. 계획 : docs/superpowers/plans/2026-12-14-pgvector.md (먼저 'Global Constraints' 와 'Review Focus' 를 읽는다). 설계 : D:/ObsidianVaults/크래프톤정글/주차 학습/16주차/W16 2차 개선 설계 (초안).md 의 0장 D6 · 2.1 · 2.3 G · 3장. 지킬 것 : app/agent/* 와 tests/test_agent_*.py 는 고치지 않는다 (수정 없이 통과해야 함). 계획과 다르게 해야 하면 계획을 따르고 다른 점을 보고에 적는다. 테스트 DB : 로컬 Docker 컨테이너 board-pg (pgvector/pgvector:0.8.1-pg17, postgresql://board:board@localhost:5432, 테스트 DB board_test 는 conftest 가 자동 생성) 가 떠 있다. 샌드박스에서 localhost:5432 에 못 붙으면 그 사실과 실제 오류를 보고에 적고 구현은 계속한다. 가상환경은 .venv (psycopg 3.3.10 · pgvector 0.5.1 · ruff 0.17.7 설치됨). 커밋하지 않는다."
+  }
+]
