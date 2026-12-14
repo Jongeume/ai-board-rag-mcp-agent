@@ -1,0 +1,1 @@
+{"case": "reminder_probe", "intent": "rag_qa", "tools_used": ["rag_ask"], "steps": [{"tool": "rag_ask", "ok": true, "summary": "성공"}], "failures": [], "iterations": 1, "reminded": true, "real_gemini_input_message_types": [["SystemMessage", "HumanMessage", "AIMessage", "HumanMessage"]]}
