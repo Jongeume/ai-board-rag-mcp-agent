@@ -53,7 +53,7 @@ def tool_result(message):
 def test_graph_shape_and_mermaid(ctx, capsys):
     diagram = build_graph([], None, ctx).get_graph()
     assert set(diagram.nodes) == {
-        "__start__", "classify", "select_tool", "run_tools", "check_result", "compose", "__end__",
+        "__start__", "classify", "select_tool", "run_tools", "check_result", "fallback", "compose", "__end__",
     }
     assert {(edge.source, edge.target, edge.conditional) for edge in diagram.edges} == {
         ("__start__", "classify", False),
@@ -61,18 +61,110 @@ def test_graph_shape_and_mermaid(ctx, capsys):
         ("select_tool", "run_tools", True),
         ("select_tool", "select_tool", True),
         ("select_tool", "check_result", True),
+        ("select_tool", "fallback", True),
         ("select_tool", "compose", True),
         ("run_tools", "check_result", False),
         ("check_result", "select_tool", True),
         ("check_result", "compose", True),
+        ("fallback", "compose", False),
         ("compose", "__end__", False),
     }
     agent_graph.main()
     mermaid = capsys.readouterr().out.strip()
     assert mermaid == diagram.draw_mermaid().strip()
     assert {edge.data for edge in diagram.edges if edge.conditional} == {
-        "tool 호출 있음", "인자 오류만", "다시 알림", "끝", "빈 칸 있음", "완료 또는 상한",
+        "tool 호출 있음", "인자 오류만", "다시 알림", "기본 tool", "끝", "빈 칸 있음", "완료 또는 상한",
     }
+
+
+@pytest.mark.parametrize(("request_text", "draft", "mode", "post_id", "name", "args"), [
+    ("프로세스 설명해줘", None, None, None, "rag_ask", {"question": "프로세스 설명해줘"}),
+    ("댓글 요약해줘", None, None, 1, "get_post", {"post_id": 1}),
+    ("점검해줘", {"title": "초안", "body": "프로세스"}, "check", None,
+     "detect_duplicate", {"title": "초안", "body": "프로세스"}),
+    ("프로세스 중복 확인", {"body": "  "}, None, None, "detect_duplicate", {"body": "프로세스 중복 확인"}),
+    ("태그 추천해줘", {"body": "프로세스"}, None, None, "suggest_tags", {"body": "프로세스"}),
+    ("프로세스 흐름 정리해줘", None, None, None, "search_posts", {"keyword": "프로세스"}),
+], ids=["rag_qa", "thread_summary", "check_draft", "duplicate_check", "writing_help", "thread_summary_no_id"])
+def test_fallback_runs_default_tool_when_model_is_missing(ctx, app, request_text, draft, mode, post_id, name, args):
+    state = asyncio.run(run_graph(request_text, draft, mode, post_id, ctx, model=None))
+
+    step, = state["steps"]
+    assert (step["source"], step["tool"], step["args"], step["ok"]) == ("fallback", name, args, True)
+    assert state["selection_failed"] is True
+    assert state["tools_used"] == [name]
+    assert state["answer"].splitlines()[0] == f"모델을 쓸 수 없어 기본 tool({name})로 대신했습니다."
+    entry, = [entry for entry in read_jsonl(app.config["AGENT_LOG_PATH"]) if entry["node"] == "fallback"]
+    assert (entry["run_id"], entry["tool"], entry["ok"]) == (state["run_id"], name, True)
+    call_message, result_message = state["messages"][-2:]
+    assert isinstance(call_message, AIMessage) and call_message.content == ""
+    call, = call_message.tool_calls
+    assert (call["name"], call["args"]) == (name, args)
+    assert tool_result(result_message)["ok"] is True
+    assert result_message.tool_call_id == call["id"]
+
+
+def test_fallback_runs_once_after_two_model_errors(ctx):
+    state, model = run(ctx, RuntimeError("첫 선택 오류"), RuntimeError("다시 선택 오류"), post_id=1)
+
+    assert len(model.calls) == 3  # Router and two selection turns.
+    assert model.calls[-1]["input"][-1].text.startswith("[빈 칸 알림]")
+    step, = state["steps"]
+    assert (step["tool"], step["source"]) == ("get_post", "fallback")
+    assert state["iterations"] == 0
+
+
+def test_no_fallback_when_model_ends_by_itself(ctx):
+    state, _ = run(ctx, "끝", "끝", post_id=1)
+
+    assert state["steps"] == []
+    assert state["selection_failed"] is False
+
+
+def test_no_fallback_at_iteration_limit(ctx):
+    state, _ = run(
+        ctx, tool_calls(("search-1", "search_posts", {"keyword": "프로세스"})),
+        tool_calls(("search-2", "search_posts", {"keyword": "TCP"})), post_id=1, max_steps=2,
+    )
+
+    assert [step["source"] for step in state["steps"]] == ["llm", "llm"]
+    assert "최대 반복(2회)에 도달해 멈췄습니다" in state["failures"]
+
+
+def test_no_fallback_after_any_tool_call(ctx):
+    state, _ = run(
+        ctx, tool_calls(("missing", "get_post", {"post_id": 999})),
+        RuntimeError("첫 선택 오류"), RuntimeError("다시 선택 오류"),
+        intent="rag_qa", request="프로세스 설명해줘",
+    )
+
+    step, = state["steps"]
+    assert (step["source"], step["ok"]) == ("llm", False)
+    assert "tool 선택 LLM 실패: 다시 선택 오류" in state["failures"]
+
+
+def test_fallback_goes_through_input_validation(ctx, app):
+    state = asyncio.run(run_graph("점검해줘", {"body": "가" * 5001}, "check", None, ctx, model=None))
+
+    step, = state["steps"]
+    assert (step["source"], step["tool"], step["ok"]) == ("fallback", "detect_duplicate", False)
+    assert state["tools_used"] == []
+    assert any("invalid_input" in reason and "body" in reason and "5000" in reason for reason in state["failures"])
+    assert tool_result(state["messages"][-1])["error"]["code"] == "invalid_input"
+    entry, = [entry for entry in read_jsonl(app.config["AGENT_LOG_PATH"]) if entry["node"] == "fallback"]
+    assert (entry["tool"], entry["ok"]) == ("detect_duplicate", False)
+
+
+@pytest.mark.parametrize(("request_text", "keyword"), [("  글?  ", "글?"), ("   ", None)])
+def test_fallback_search_when_no_keyword_is_extracted(ctx, request_text, keyword):
+    state, _ = run(ctx, RuntimeError("선택 오류"), RuntimeError("선택 오류"), request=request_text)
+
+    if keyword is None:
+        assert not state["steps"]
+        assert "기본 tool 을 부를 인자가 없습니다" in state["failures"]
+    else:
+        step, = state["steps"]
+        assert (step["tool"], step["args"]) == ("search_posts", {"keyword": keyword})
 
 
 def test_get_post_runs_over_mcp(ctx):
@@ -198,9 +290,13 @@ def test_model_ends_without_tools_is_reminded_once(ctx, first_response):
         "필요한 tool 을 호출하세요. 더 할 수 없으면 tool 호출 없이 끝내세요.",
     ]
     assert state["iterations"] == 0
-    assert not state["steps"]
-    assert empty_slots(state, ctx.min_score)[0]["key"] == "tags"
-    assert "추천 태그: 확인하지 못함" in state["failures"]
+    if isinstance(first_response, RuntimeError):
+        assert [step["source"] for step in state["steps"]] == ["fallback"]
+        assert not empty_slots(state, ctx.min_score)
+    else:
+        assert not state["steps"]
+        assert empty_slots(state, ctx.min_score)[0]["key"] == "tags"
+        assert "추천 태그: 확인하지 못함" in state["failures"]
 
 
 @pytest.mark.parametrize(("intent", "name", "key", "label"), [
@@ -448,6 +544,17 @@ def test_all_invalid_selection_counts_as_iteration(ctx):
     assert isinstance(notice, HumanMessage)
     assert "최근 실패: tool 선택 LLM 실패 (search_posts): 닫는 괄호 누락" in notice.text.splitlines()
     assert "남은 반복: 7회" in notice.text.splitlines()
+
+
+def test_no_fallback_when_model_only_returns_invalid_arguments(ctx):
+    selection = AIMessage(content="", invalid_tool_calls=[
+        {"id": "bad", "name": "get_post", "args": "{", "error": "닫는 괄호 누락"},
+    ])
+    state, _ = run(ctx, selection, selection, post_id=1, max_steps=2)
+
+    assert not state["steps"]
+    assert state["selection_failed"] is False
+    assert state["iterations"] == 2
 
 
 def test_notice_follows_tool_messages(ctx):

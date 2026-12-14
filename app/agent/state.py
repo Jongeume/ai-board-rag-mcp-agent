@@ -36,6 +36,7 @@ class AgentState(TypedDict, total=False):
     unfillable: dict[str, str]
     reminded: bool
     selection: Literal["tools", "invalid", "end"]
+    selection_failed: bool
     reminder_pending: bool
     recent_failures: list[str]
     result: dict

@@ -320,8 +320,11 @@ def test_run_request_without_a_model_reports_unchecked_slots(ctx, monkeypatch):
     keys = {"run_id", "intent", "route_source", "answer", "tools_used", "failures", "steps", "result"}
     assert set(result) == keys
     assert (result["intent"], result["route_source"]) == ("rag_qa", "rules")
-    assert result["tools_used"] == result["steps"] == []
-    assert "답변 또는 후보: 확인하지 못함" in result["failures"]
+    assert result["tools_used"] == ["rag_ask"]
+    step, = result["steps"]
+    assert (step["tool"], step["source"], step["ok"]) == ("rag_ask", "fallback", True)
+    assert "답변 또는 후보: 확인하지 못함" not in result["failures"]
+    assert result["answer"].startswith("모델을 쓸 수 없어 기본 tool(rag_ask)로 대신했습니다.\n")
     assert any(item.startswith("요청 분류 LLM 실패") for item in result["failures"])
     assert any(item.startswith("tool 선택 LLM 실패") for item in result["failures"])
     assert last_line(result["answer"]).startswith("실패한 단계: ")
@@ -330,9 +333,11 @@ def test_run_request_without_a_model_reports_unchecked_slots(ctx, monkeypatch):
     result = run.run_request("점검해줘", draft, "check", None, ctx)
     assert set(result) == keys
     assert result["intent"] == "check_draft"
-    assert result["tools_used"] == result["steps"] == []
+    assert result["tools_used"] == ["detect_duplicate"]
+    step, = result["steps"]
+    assert (step["tool"], step["source"], step["ok"]) == ("detect_duplicate", "fallback", True)
     assert {failure for failure in result["failures"] if failure.endswith(": 확인하지 못함")} == {
-        "중복 판단: 확인하지 못함", "관련 글 상세: 확인하지 못함", "추천 태그: 확인하지 못함",
+        "관련 글 상세 #1: 확인하지 못함", "추천 태그: 확인하지 못함",
     }
     assert result["result"]["improved_title"] == SAMPLE_POSTS[0]["body"][:40]
     assert any(item.startswith("답변 작성 LLM 실패") for item in result["failures"])
