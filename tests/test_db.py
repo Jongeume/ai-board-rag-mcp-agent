@@ -48,7 +48,6 @@ def test_init_db_creates_all_tables(pg_url):
 def test_index_jobs_allows_one_pending_per_post(pg_url):
     with closing(connect(pg_url)) as conn, conn.transaction():
         post_id = create_post(conn, "t", "b", "a", [], commit=False)
-        conn.execute("INSERT INTO index_jobs (post_id) VALUES (%s)", (post_id,))
         conn.execute("INSERT INTO index_jobs (post_id, status) VALUES (%s, 'done')", (post_id,))
         with pytest.raises(psycopg.errors.UniqueViolation), conn.transaction():
             conn.execute("INSERT INTO index_jobs (post_id) VALUES (%s)", (post_id,))
@@ -64,7 +63,6 @@ def test_init_db_resets_data_and_identity(pg_url):
             "INSERT INTO chunks (post_id, chunk_index, text, embedding, embed_model) VALUES (%s, 0, 't', %s, 'test')",
             (post_id, Vector([1.0] + [0.0] * 767)),
         )
-        conn.execute("INSERT INTO index_jobs (post_id) VALUES (%s)", (post_id,))
 
     init_db(pg_url)
     with closing(connect(pg_url)) as conn, conn.transaction():

@@ -99,10 +99,11 @@ def test_embed_model_mismatch_is_detected(pg_url, client, monkeypatch, capsys):
     assert response.status_code == 503
     assert response.get_json() == {"error": message}
 
-    assert build_index_script.main(["--db", pg_url], embed=fakes.fake_embed) == 0
+    assert build_index_script.main(["--db", pg_url]) == 0
     stdout = capsys.readouterr().out
     assert "gemini-embedding-001 → other-model" in stdout
     assert "전체 재색인" in stdout
+    fakes.drain(pg_url)
     assert store.indexed_models(pg_url) == ["other-model"]
     assert store.search(pg_url, query)[0]["post_id"] == fakes.SAMPLE_POSTS[0]["id"]
 
@@ -111,7 +112,8 @@ def test_seed30_initial_load(pg_url, monkeypatch):
     fakes.seed_sample_posts(pg_url)
     monkeypatch.setattr(sys, "argv", ["scripts/seed.py", "--db", pg_url, "--reset"])
     assert seed_script.main() == 0
-    assert build_index_script.main(["--db", pg_url], embed=fakes.fake_embed) == 0
+    assert build_index_script.main(["--db", pg_url]) == 0
+    fakes.drain(pg_url)
 
     with closing(db.connect(pg_url)) as conn:
         posts = repo.list_posts_full(conn)
@@ -121,4 +123,6 @@ def test_seed30_initial_load(pg_url, monkeypatch):
         assert conn.execute("""
             SELECT count(*) AS n FROM posts WHERE indexed_at IS DISTINCT FROM updated_at
         """).fetchone()["n"] == 0
-        assert conn.execute("SELECT count(*) AS n FROM index_jobs").fetchone()["n"] == 0
+        assert conn.execute("SELECT count(*) AS n FROM index_jobs WHERE status <> 'done'").fetchone()["n"] == 0
+        done = conn.execute("SELECT post_id FROM index_jobs WHERE status = 'done'")
+        assert {row["post_id"] for row in done} == {post["id"] for post in posts}

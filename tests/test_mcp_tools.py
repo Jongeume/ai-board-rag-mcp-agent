@@ -11,6 +11,8 @@ from app import db, llm, repo, summary
 from app.mcp import tools
 from app.mcp.registry import call_tool, context_from_app, context_from_env, list_tools
 from app.rag import embeddings, store
+from app.rag.worker import Worker
+from tests import fakes
 from tests.fakes import SAMPLE_POSTS, fake_embed, make_index, seed_sample_posts
 
 
@@ -245,6 +247,33 @@ def test_detect_duplicate_reports_pending_index_count(ctx, posts):
     assert response["result"]["pending_index_count"] == 0
 
 
+@pytest.mark.integration
+def test_detect_duplicate_reports_real_pending_count(indexed_ctx):
+    with closing(db.connect(indexed_ctx.db_path)) as conn:
+        repo.create_post(conn, "색인 전 글 하나", "본문", "작성자", [])
+        repo.create_post(conn, "색인 전 글 둘", "본문", "작성자", [])
+
+    response = call_tool("detect_duplicate", {"body": SAMPLE_POSTS[0]["body"]}, indexed_ctx)
+    assert response["ok"] is True
+    assert response["result"]["pending_index_count"] == 2
+
+
+@pytest.mark.integration
+def test_detect_duplicate_reports_failed_index_count(ctx):
+    seed_sample_posts(ctx.db_path)
+    fakes.drain(ctx.db_path)
+    with closing(db.connect(ctx.db_path)) as conn:
+        repo.create_post(conn, "색인에 실패할 글", "본문", "작성자", [])
+    assert Worker(ctx.db_path, embed=embeddings.embed_texts).run_once() == "failed"
+
+    response = call_tool(
+        "detect_duplicate", {"body": SAMPLE_POSTS[0]["body"]}, replace(ctx, embed=fake_embed),
+    )
+    assert response["ok"] is True
+    assert response["result"]["pending_index_count"] == 0
+    assert response["result"]["failed_index_count"] == 1
+
+
 @pytest.mark.parametrize(("dup_high", "dup_medium", "level"), [
     (0.8, 0.6, "high"),
     (0.80001, 0.8, "medium"),
@@ -260,7 +289,10 @@ def test_detect_duplicate_uses_context_thresholds_and_searches_full_draft(
     ctx = replace(ctx, embed=embed, dup_high=dup_high, dup_medium=dup_medium)
     assert call_tool("detect_duplicate", {"title": "초안 제목", "body": "초안 본문"}, ctx) == {
         "ok": True,
-        "result": {"level": level, "top_score": 0.8, "candidates": [candidate], "pending_index_count": 0},
+        "result": {
+            "level": level, "top_score": 0.8, "candidates": [candidate],
+            "pending_index_count": 0, "failed_index_count": 0,
+        },
     }
     embed.assert_called_once_with(["초안 제목\n\n초안 본문"], "query")
     search.assert_called_once_with(ctx.index_path, [1.0], k=5)
@@ -270,7 +302,11 @@ def test_detect_duplicate_uses_context_thresholds_and_searches_full_draft(
 def test_detect_duplicate_rates_empty_index_low(ctx):
     make_index([], ctx.index_path)
     assert call_tool("detect_duplicate", {"body": "초안"}, replace(ctx, embed=fake_embed)) == {
-        "ok": True, "result": {"level": "low", "top_score": 0.0, "candidates": [], "pending_index_count": 0},
+        "ok": True,
+        "result": {
+            "level": "low", "top_score": 0.0, "candidates": [],
+            "pending_index_count": 0, "failed_index_count": 0,
+        },
     }
 
 

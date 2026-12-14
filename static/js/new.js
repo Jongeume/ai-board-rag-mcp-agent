@@ -47,6 +47,9 @@ function showCheck(data) {
   if (result.pending_index_count > 0) {
     checkDuplicate.textContent += ` · 아직 색인 중인 글 ${result.pending_index_count}개`;
   }
+  if (result.failed_index_count > 0) {
+    checkDuplicate.textContent += ` · 색인 실패 ${result.failed_index_count}개`;
+  }
 
   checkRelated.textContent = "";
   for (const related of result.related_posts ?? []) {

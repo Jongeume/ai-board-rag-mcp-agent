@@ -10,17 +10,32 @@
 docker run -d --name board-pg -e POSTGRES_USER=board -e POSTGRES_PASSWORD=board -e POSTGRES_DB=board -p 5432:5432 pgvector/pgvector:0.8.1-pg17
 ```
 
-`.env.example`을 `.env`로 복사한 뒤 `DATABASE_URL=postgresql://board:board@localhost:5432/board`와 `GEMINI_API_KEY`를 설정한다. Python 3.13으로 의존성을 설치하고 샘플 데이터, 검색 색인, 웹 서버를 순서대로 준비한다. `--reset`은 기존 글과 댓글을 삭제한다.
+`.env.example`을 `.env`로 복사한 뒤 `DATABASE_URL=postgresql://board:board@localhost:5432/board`와 `GEMINI_API_KEY`를 설정한다. Python 3.13으로 의존성을 설치하고 샘플 데이터를 넣은 뒤 색인 작업을 등록한다. `--reset`은 기존 글과 댓글을 삭제한다.
 
 ```powershell
 python -m venv .venv
 .venv/Scripts/python -m pip install -r requirements.txt
 .venv/Scripts/python scripts/seed.py --reset
 .venv/Scripts/python scripts/build_index.py
+```
+
+별도 터미널에서 워커를 실행한다. 워커는 대기열을 1초마다 확인한다. 지금 처리할 수 있는 작업만 처리하고 종료하려면 `--drain`을 붙인다.
+
+```powershell
+.venv/Scripts/python scripts/worker.py
+```
+
+웹 서버를 실행한다.
+
+```powershell
 .venv/Scripts/python run.py
 ```
 
-기본 주소는 `http://127.0.0.1:5000`이다. 글이나 댓글을 추가한 뒤 검색에 반영하려면 색인을 다시 만든다.
+기본 주소는 `http://127.0.0.1:5000`이다. 워커가 실행 중이면 새 글과 댓글이 자동으로 검색에 반영된다.
+‘AI로 점검’의 ‘아직 색인 중인 글 N개’는 색인이 없거나 최근 변경이 색인에 아직 반영되지 않은 글의 수다.
+이 중 대기 또는 실행 중인 색인 작업이 없고 영구 실패한 작업이 하나라도 있는 글은 ‘색인 실패 N개’로 따로 표시된다. 댓글을 달거나 `scripts/build_index.py`를 다시 실행하면 색인 중으로 돌아간다.
+작업이 없는 색인 대기 글은 ‘아직 색인 중’에 포함되며 `scripts/build_index.py`로 작업을 등록할 수 있다.
+`scripts/build_index.py`는 모든 글의 작업을 등록하므로 다시 실행하면 전체를 재색인한다(글 수만큼 임베딩 호출).
 
 | 환경 변수 | 기본값과 용도 |
 | --- | --- |
@@ -106,7 +121,7 @@ Orca 브라우저에서 과제의 프로세스·스레드 문맥 교환 질문�
 - Agent는 MCP 도구 결과 뒤에 빈 출력 칸, 최근 실패 이유, 남은 반복 횟수를 담은 알림을 넣어 LLM이 다음 도구를 선택할 때 참고하게 한다.
 - LLM이 도구 호출 없이 끝내려 할 때 채울 수 있는 빈 칸이 남아 있으면 Agent가 한 번 더 알린다. 칸을 채울 도구가 모두 막히면 알림에서 그 칸을 빼고 실패 이유를 남긴다.
 - 선택 항목인 `create_post_draft` 도구와 운영자 보조·주간 리포트 요청 유형은 구현하지 않았다. 남은 한계는 [구현 문서의 알려진 한계](docs/impl/overview.md#알려진-한계)에 정리했다.
-- 색인은 스냅샷이라 글과 댓글 변경 시 재생성이 필요하다. 이후에는 바뀐 글만 다시 색인하고, 더 다양한 예시로 유사도 문턱을 재평가할 수 있다.
+- 글 · 댓글을 저장하면 색인 작업이 등록되고 워커가 바뀐 글만 다시 색인한다. 이후에는 더 다양한 예시로 유사도 문턱을 재평가할 수 있다.
 - Gemini의 응답 속도, 할당량, 분류 결과에 따라 실행이 달라질 수 있다. 로컬 회귀 테스트는 가짜 모델로 오류 경로를 재현하고, 실서비스 품질은 실제 키로 측정한다.
 
 ## 팀 과제 저장소 안내 (fork 원본 README)
