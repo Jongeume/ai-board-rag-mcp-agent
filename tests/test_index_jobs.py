@@ -250,7 +250,7 @@ def test_index_counts_edge_cases(pg_url):
                 INSERT INTO index_jobs (post_id, status, last_error)
                 VALUES (%s, 'done', '새 작업으로 넘김: 요청 한도 초과')
             """, (post_id,))
-            assert jobs.index_counts(conn) == (1, 0)
+            assert jobs.index_counts(conn) == (0, 1)
 
 
 def test_ai_check_shows_failed_index_count(client, failed_post_id, monkeypatch):

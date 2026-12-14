@@ -28,24 +28,19 @@ def failed_index_count(conn: Connection) -> int:
 
 def index_counts(conn: Connection) -> tuple[int, int]:
     row = conn.execute("""
-        WITH latest_jobs AS (
-            SELECT DISTINCT ON (post_id) post_id, status
-            FROM index_jobs
-            ORDER BY post_id, id DESC
-        ),
-        failed_posts AS (
-            SELECT latest.post_id
-            FROM latest_jobs AS latest
-            WHERE latest.status = 'failed'
-              AND NOT EXISTS (
-                  SELECT 1 FROM index_jobs AS live
-                  WHERE live.post_id = latest.post_id AND live.status IN ('pending', 'running')
-              )
+        WITH stale_posts AS (
+            SELECT EXISTS (
+                SELECT 1 FROM index_jobs AS failed_job
+                WHERE failed_job.post_id = p.id AND failed_job.status = 'failed'
+            ) AND NOT EXISTS (
+                SELECT 1 FROM index_jobs AS live
+                WHERE live.post_id = p.id AND live.status IN ('pending', 'running')
+            ) AS failed
+            FROM posts AS p
+            WHERE p.indexed_at IS NULL OR p.updated_at > p.indexed_at
         )
-        SELECT count(*) FILTER (WHERE failed_posts.post_id IS NULL) AS pending,
-               count(failed_posts.post_id) AS failed
-        FROM posts AS p
-        LEFT JOIN failed_posts ON failed_posts.post_id = p.id
-        WHERE p.indexed_at IS NULL OR p.updated_at > p.indexed_at
+        SELECT count(*) FILTER (WHERE NOT failed) AS pending,
+               count(*) FILTER (WHERE failed) AS failed
+        FROM stale_posts
     """).fetchone()
     return row["pending"], row["failed"]

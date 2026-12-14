@@ -5,6 +5,7 @@ from contextlib import closing, contextmanager
 from threading import Barrier, Event, Thread
 
 import pytest
+from google.genai.errors import ClientError
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 from app import db, repo
@@ -243,6 +244,48 @@ def test_comment_during_embedding_is_reindexed(pg_url, client):
     assert stamps["indexed_at"] == stamps["updated_at"]
     assert _pending_count(pg_url) == 0
     assert any(COMMENT in chunk["text"] for chunk in _chunks(pg_url, post_id))
+
+
+def test_retry_and_yield_then_failure_counts_as_failed(pg_url, client):
+    post_id = _create_post(client)
+    entered, release = Event(), Event()
+
+    def rate_limited(texts, task):
+        raise ClientError(429, {"error": {"code": 429, "message": "quota"}})
+
+    def pause_then_rate_limit(texts, task):
+        entered.set()
+        assert release.wait(timeout=TIMEOUT), "first worker was not released"
+        return rate_limited(texts, task)
+
+    worker = Worker(pg_url, embed=pause_then_rate_limit)
+    with _in_thread(worker.run_once, on_exit=release.set) as first:
+        assert entered.wait(timeout=TIMEOUT), "first worker did not enter embedding"
+        _comment(client, post_id)
+        with _paused_embedding(pg_url, embed=rate_limited) as second:
+            release.set()
+            assert first.result(timeout=TIMEOUT) == "retry"
+        assert second.result(timeout=TIMEOUT) == "yielded"
+
+    with db.connect(pg_url) as conn:
+        retry_at = conn.execute("""
+            SELECT next_run_at FROM index_jobs WHERE post_id = %s AND status = 'pending'
+        """, (post_id,)).fetchone()["next_run_at"]
+
+    def invalid_request(texts, task):
+        raise ClientError(400, {"error": {"code": 400, "message": "invalid request"}})
+
+    clock = fakes.FakeClock(start=retry_at)
+    assert Worker(pg_url, embed=invalid_request, clock=clock).run_once() == "failed"
+    assert [(job["post_id"], job["status"]) for job in _job_rows(pg_url)] == [
+        (post_id, "failed"), (post_id, "done"),
+    ]
+    with db.connect(pg_url) as conn:
+        assert jobs.index_counts(conn) == (0, 1)
+
+    _comment(client, post_id)
+    with db.connect(pg_url) as conn:
+        assert jobs.index_counts(conn) == (1, 0)
 
 
 def test_uncommitted_comment_during_claim_is_reindexed(pg_url, client):
