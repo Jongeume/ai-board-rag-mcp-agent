@@ -177,3 +177,29 @@
 2. 독립 검증 : opus-critic 또는 새 Codex 스레드 (읽기 전용). 넘기는 것 = Spec 위치 · 이 계획 · 브랜치 · README 실행 방법 · PR 번호. 검증자가 단위 테스트를 직접 돌리고, full-checks 는 `gh run rerun` 또는 빈 커밋으로 직접 한 번 돌려 그 실행 링크로 판정. 기록 `.ai/runs/index-queue/`.
 3. 실제 키 스모크 : 로컬 DB 가 없어 생략 (주인 결정 12-14). CI 실행 결과로 대신하고, 실제 키 시연은 v2 마무리 단계에서.
 4. 초록이면 `gh pr ready`. merge 는 하지 않는다.
+
+---
+
+## 추가 Task (12-14, 1차 독립 검증 뒤 지휘 결정)
+
+근거 : `.ai/runs/index-queue/verify-opus.md` (중간 1 · 2, 낮음 일부). 설계 변경 아님 — 설계 2.2-4 "색인 대기 글은 결국 다시 처리된다" 를 지키는 수정.
+
+### Task 5: 색인 누락 경쟁 조건 두 가지 · 검증 낮음 항목
+
+**Files:** Modify `app/repo.py` (`add_comment`), `app/rag/worker.py` (`_apply`), `app/rag/retry.py`, `README.md` (121줄 "색인은 스냅샷이라…" 문장만), `tests/test_worker.py` (subprocess 테스트 마커), `tests/test_retry.py`, `tests/test_worker_concurrency.py`, `tests/test_index_jobs.py`
+
+- **updated_at 단조 증가** : `add_comment` 의 갱신을 `UPDATE posts SET updated_at = GREATEST(now(), updated_at + interval '1 microsecond') WHERE id = %s` 로. (같은 글 행 잠금이 갱신을 줄 세우므로 커밋 순서대로 커진다.)
+- **반영 뒤 다시 등록** : `_apply` 의 반영 트랜잭션 끝(`"done"` · `"stale"` 둘 다, 작업 `done` 으로 바꾼 뒤 · 커밋 전)에서 `SELECT updated_at > indexed_at OR indexed_at IS NULL` 이 참이면 `jobs.enqueue(conn, post_id)`. (posts 행을 이미 UPDATE 로 잠갔거나, stale 이면 `SELECT … FOR UPDATE` 로 잠근 뒤 읽는다 — 커밋 전 댓글 트랜잭션이 있으면 그 커밋을 기다려 최신 updated_at 을 본다.) 반환값 · Interfaces 는 Task 3 그대로.
+- **오류 분류** : `httpx` 가 설치돼 있으면 `httpx.TimeoutException` · `httpx.TransportError` 도 일시 오류 (`google-genai` 가 `GOOGLE_GENAI_HTTP_CLIENT` 로 httpx 를 쓸 수 있음).
+- **README 121줄** : "색인은 스냅샷이라 글과 댓글 변경 시 재생성이 필요하다. 이후에는 바뀐 글만 다시 색인하고," → "글 · 댓글을 저장하면 색인 작업이 등록되고 워커가 바뀐 글만 다시 색인한다. 이후에는" 로 (뒤 문장 그대로).
+- **마커** : `tests/test_worker.py::test_worker_script_reports_unreachable_db` 에 `@pytest.mark.integration` (저장소 규칙 : subprocess 는 integration, `pytest.ini`).
+
+- [ ] **Step 1: 테스트** (DB 테스트는 integration)
+  - `test_comment_updated_at_is_monotonic` (`tests/test_index_jobs.py`) : 글의 `updated_at` 을 SQL 로 `now() + interval '1 hour'` 로 바꾼 뒤 `repo.add_comment` → 새 `updated_at` > 바꾼 값.
+  - `test_uncommitted_comment_during_claim_is_reindexed` (`tests/test_worker_concurrency.py`) : 색인 완료 + pending 작업 1개 상태에서, 별도 연결 C 로 `repo.add_comment(conn_c, post_id, …, commit=False)` (커밋 안 함, 작업 등록은 기존 pending 과 충돌해 아무것도 안 함). 스레드로 워커 `run_once` — embed 가 `entered.set()` 뒤 바로 결과를 돌려줌. `entered` 를 기다린 뒤 C 커밋 → 워커 join(10) → 결과 `"done"`, 그 글 `updated_at > indexed_at`, pending 작업 1개 (다시 등록됨) → `run_once() == "done"` → `indexed_at == updated_at`, `pending_index_count == 0`.
+  - `test_claim_skips_row_locked_by_another_transaction` (`tests/test_worker_concurrency.py`) : pending 작업 1개, 별도 연결이 `SELECT … FROM index_jobs WHERE id = %s FOR UPDATE` 로 잠근 채 → 스레드로 워커 `run_once` → 5초 안에 `"idle"` 로 끝남 (SKIP LOCKED 가 없으면 잠금을 기다려 멈춤). 잠금 풀고 → `run_once() == "done"`.
+  - `test_failed_after_enqueue_rolls_back_job` (`tests/test_index_jobs.py`) : `jobs.enqueue` 를 "원래 함수 호출 뒤 예외" 로 감싸 `POST /api/posts` → 500, `posts` · `index_jobs` 0행 (작업 등록이 실제로 실행된 뒤의 실패도 롤백).
+  - `test_httpx_errors_are_transient` (`tests/test_retry.py`, 단위) : `httpx.ReadTimeout("x")` · `httpx.ConnectError("x")` → `transient is True`.
+- [ ] **Step 2: 구현** — 위대로.
+- [ ] **Step 3: 통과 확인** — `.venv/Scripts/python -m ruff check . && .venv/Scripts/python -m pytest -q -p no:cacheprovider -m "not integration"` 통과, 새 DB 테스트 `--collect-only -m integration` 에 나옴. 통합 결과는 PR full-checks.
+- [ ] **Step 4: 커밋** (Claude) — `fix: 커밋 전 댓글 · 거꾸로 가는 updated_at 으로 색인이 빠지는 경쟁 조건, SKIP LOCKED 테스트`

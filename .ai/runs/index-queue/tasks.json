@@ -1,0 +1,26 @@
+[
+  {
+    "id": "t1-retry",
+    "title": "feat: 색인 재시도 정책 — 일시/영구 오류 구분, 지수 백오프 + 지터, 서버 지연 값 우선",
+    "body": "계획 docs/superpowers/plans/2026-12-15-index-queue.md Task 1, 설계 2.2-3.\n\n구현 : Codex",
+    "prompt": "이 Task : 계획 docs/superpowers/plans/2026-12-15-index-queue.md 의 'Task 1: 재시도 정책' 전부. 설계 docs/superpowers/specs/2026-12-14-v2-design.md 2.2-3 과 계획의 Global Constraints 를 먼저 읽는다. 테스트 먼저 쓰고 실패를 본 뒤 구현한다. 만들 파일은 app/rag/retry.py, tests/test_retry.py 뿐. 통과 조건은 Task 1 Step 4 그대로. 로컬에는 PostgreSQL 이 없다 — integration 테스트는 돌리지 않는다. 가상환경 .venv. 커밋하지 않는다. 보고 : 바꾼 파일 · 실제 테스트 출력 · 계획과 다른 점."
+  },
+  {
+    "id": "t2-enqueue",
+    "title": "feat: 글 · 댓글 저장 트랜잭션에서 색인 작업 등록, detect_duplicate 가 색인 대기 글 수를 셈",
+    "body": "계획 docs/superpowers/plans/2026-12-15-index-queue.md Task 2, 설계 2.2-1 · 2.2-4 · 1.3 · 2.3 B · F.\n\n구현 : Codex",
+    "prompt": "이 Task : 계획 docs/superpowers/plans/2026-12-15-index-queue.md 의 'Task 2: 저장 트랜잭션 안의 작업 등록 · 색인 대기 수' 전부. 설계 docs/superpowers/specs/2026-12-14-v2-design.md 2.2 · 2.3 과 계획 Global Constraints 를 먼저 읽는다. app/agent/* 와 static/* 는 고치지 않는다. 기존 테스트의 단언 값을 바꾸지 않는다. 로컬에는 PostgreSQL 이 없어 integration 테스트를 실행할 수 없다 — 기존 고정물(tests/conftest.py 의 pg_url · app · client, tests/fakes.py, tests/test_agent_api.py 의 준비 방식)을 그대로 따라 쓰고, --collect-only 로 수집되는지만 확인한다. 통과 조건은 Task 2 Step 4 그대로. 가상환경 .venv. 커밋하지 않는다. 보고 : 바꾼 파일 · 실제 테스트 출력 · 계획과 다른 점."
+  },
+  {
+    "id": "t3-worker",
+    "title": "feat: 색인 워커 — 임대(SKIP LOCKED) · 트랜잭션 밖 임베딩 · 반영 · 재시도, build_index 는 작업 등록",
+    "body": "계획 docs/superpowers/plans/2026-12-15-index-queue.md Task 3, 설계 2.2-2 · 2.2-3 · 2.2-5 · 2.3 A · C.\nREADME 실행 절에 scripts/worker.py.\n\n구현 : Codex",
+    "prompt": "이 Task : 계획 docs/superpowers/plans/2026-12-15-index-queue.md 의 'Task 3: 워커' 전부 (Task 1 app/rag/retry.py 와 Task 2 app/rag/jobs.py 는 이미 있다). 설계 docs/superpowers/specs/2026-12-14-v2-design.md 2.2 · 2.3 과 계획 Global Constraints · Review Focus 를 먼저 읽는다. 워커의 시간은 주입한 clock 으로만 읽는다. app/agent/* · static/* · docs/impl/* 는 고치지 않는다. G2 · G3 와 test_store 의 스크립트 테스트는 계획에 적힌 만큼만 바꾸고 다른 단언은 그대로 둔다. 로컬에는 PostgreSQL 이 없어 integration 테스트를 실행할 수 없다 — 기존 고정물 패턴을 따라 쓰고 --collect-only 로 수집만 확인한다. 통과 조건은 Task 3 Step 4 그대로. 가상환경 .venv. 커밋하지 않는다. 보고 : 바꾼 파일 · 실제 테스트 출력 · 계획과 다른 점."
+  },
+  {
+    "id": "t4-concurrency",
+    "title": "test: 색인 워커 동시성 · 장애 시나리오 (D · E)",
+    "body": "계획 docs/superpowers/plans/2026-12-15-index-queue.md Task 4, 설계 2.3 D · E.\n\n구현 : Codex",
+    "prompt": "이 Task : 계획 docs/superpowers/plans/2026-12-15-index-queue.md 의 'Task 4: 동시성 · 장애 시나리오' 전부. 설계 docs/superpowers/specs/2026-12-14-v2-design.md 2.3 D · E 를 먼저 읽는다. tests/test_worker_concurrency.py 를 만들고, 모든 기다림에 상한(10초)을 둔다. 테스트를 쓰다 app/rag/worker.py 에 결함이 보이면 Task 3 Interfaces 를 지키는 범위에서만 고치고 보고에 적는다. multiprocessing 은 spawn 문맥, 대상 함수는 테스트 모듈 최상위. 로컬에는 PostgreSQL 이 없어 integration 테스트를 실행할 수 없다 — --collect-only 로 수집만 확인하고 단위 묶음이 초록인지 본다. 가상환경 .venv. 커밋하지 않는다. 보고 : 바꾼 파일 · 실제 테스트 출력 · 계획과 다른 점."
+  }
+]
