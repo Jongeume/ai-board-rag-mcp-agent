@@ -4,28 +4,42 @@
 
 ## 실행
 
-저장소 루트에서 Python 3.13으로 실행한다. `.env.example`을 `.env`로 복사한 뒤 `GEMINI_API_KEY`를 설정한다.
+저장소 루트에서 Docker로 PostgreSQL과 pgvector를 실행한다.
+
+```powershell
+docker run -d --name board-pg -e POSTGRES_USER=board -e POSTGRES_PASSWORD=board -e POSTGRES_DB=board -p 5432:5432 pgvector/pgvector:0.8.1-pg17
+```
+
+`.env.example`을 `.env`로 복사한 뒤 `DATABASE_URL=postgresql://board:board@localhost:5432/board`와 `GEMINI_API_KEY`를 설정한다. Python 3.13으로 의존성을 설치하고 샘플 데이터, 검색 색인, 웹 서버를 순서대로 준비한다. `--reset`은 기존 글과 댓글을 삭제한다.
 
 ```powershell
 python -m venv .venv
 .venv/Scripts/python -m pip install -r requirements.txt
-.venv/Scripts/python scripts/seed.py
+.venv/Scripts/python scripts/seed.py --reset
 .venv/Scripts/python scripts/build_index.py
 .venv/Scripts/python run.py
 ```
 
-기본 주소는 `http://127.0.0.1:5000`이다. seed가 들어 있는 DB를 초기화하려면 `scripts/seed.py --reset`을 실행한다. 직접 작성한 글과 댓글도 삭제된다. 글이나 댓글을 추가한 뒤 검색에 반영하려면 색인을 다시 만든다.
+기본 주소는 `http://127.0.0.1:5000`이다. 글이나 댓글을 추가한 뒤 검색에 반영하려면 색인을 다시 만든다.
 
 | 환경 변수 | 기본값과 용도 |
 | --- | --- |
 | `GEMINI_API_KEY` | 요약, 임베딩, 답변 생성, Agent의 LLM 단계에 사용 |
 | `GEMINI_MODEL` | `gemini-3.1-flash-lite`, 요약 및 답변 모델 |
 | `GEMINI_EMBED_MODEL` | `gemini-embedding-001`, 색인과 질의 임베딩 모델 |
-| `DATABASE_PATH` | `instance/board.db`, SQLite 파일 |
-| `RAG_INDEX_PATH` | `data/chroma`, Chroma 색인 경로 |
+| `DATABASE_URL` | `postgresql://board:board@localhost:5432/board`, 게시판과 검색 색인 DB |
 | `RAG_MIN_SCORE` | `0.67`, RAG 근거와 초안 관련 글의 최소 점수 |
 | `DUP_HIGH` / `DUP_MEDIUM` | `0.85` / `0.70`, 초안 중복 수준 문턱 |
 | `TOOL_LOG_PATH` / `AGENT_LOG_PATH` | `data/logs/tool_calls.jsonl` / `data/logs/agent_runs.jsonl` |
+
+DB 없이 빠른 테스트를 실행하거나, 같은 Docker 컨테이너를 띄운 상태에서 전체 테스트를 실행한다.
+
+```powershell
+.venv/Scripts/python -m pytest -m "not integration"
+.venv/Scripts/python -m pytest
+```
+
+전체 테스트는 `TEST_DATABASE_URL`의 기본값인 `postgresql://board:board@localhost:5432/board_test`를 사용한다. `board_test`가 없으면 첫 실행 때 자동 생성한다. 연결 주소를 바꾸려면 pytest 실행 전에 셸에서 `TEST_DATABASE_URL`을 설정한다. Ruff를 로컬에서 쓰려면 `.venv/Scripts/python -m pip install ruff==0.17.7`로 CI와 같은 버전을 설치한다.
 
 ## 화면과 API
 
