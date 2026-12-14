@@ -1,22 +1,20 @@
 import json
 import logging
 import os
-from itertools import chain
 from pathlib import Path
 from uuid import uuid4
 
 from flask import current_app, has_app_context
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
 from langchain_mcp_adapters.tools import load_mcp_tools
-from langgraph.checkpoint.memory import InMemorySaver
-from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.errors import GraphRecursionError
 from langgraph.graph import END, START, StateGraph
 
 from app import _AI_DEFAULTS, db, llm, repo
 from app.agent import compose as composer
-from app.agent.intent import extract_keyword, route
+from app.agent.intent import route
+from app.agent.slots import empty_slots, slot_for_call
 from app.agent.state import AgentState, Draft, NO_CHAT_MODEL
 from app.mcp.client import open_session
 from app.mcp.registry import ToolContext
@@ -24,15 +22,7 @@ from app.rag import ask, store
 
 
 logger = logging.getLogger(__name__)
-_checkpoint_serializer = JsonPlusSerializer()
 TOOL_LIMIT = 3
-REQUIRED = {
-    "rag_qa": ("rag_ask",),
-    "duplicate_check": ("detect_duplicate",),
-    "writing_help": ("suggest_tags",),
-    "thread_summary": ("get_post", "summarize_thread"),
-    "check_draft": ("detect_duplicate", "suggest_tags"),
-}
 
 
 def _log(state, node, kind="node", **fields):
@@ -48,157 +38,45 @@ def _log(state, node, kind="node", **fields):
         logger.exception("Agent 실행 로그를 저장하지 못했습니다")
 
 
-def _log_final(state, node):
+def _log_final(state, node, min_score):
     _log(
         state, node, kind="final", intent=state.get("intent"), route_source=state.get("route_source"),
-        tools_used=state["tools_used"], failures=state["failures"], step_count=state["step_count"],
+        tools_used=state["tools_used"], failures=state["failures"], iterations=state["iterations"],
+        empty_slots=[slot["label"] for slot in empty_slots(state, min_score)],
     )
 
 
-def _required(state):
-    if state["intent"] == "thread_summary" and state.get("post_id") is None:
-        return ("search_posts",)
-    return REQUIRED[state["intent"]]
+def _open_slots(state, min_score):
+    return [slot for slot in empty_slots(state, min_score) if slot["key"] not in state["unfillable"]]
 
 
-def _rule_attempts(state):
-    return {step["tool"] for step in state["steps"] if step["source"] == "rules"}
+def _slot_notice(slots, failures, remaining):
+    recent = "; ".join(" ".join(failure.split()) for failure in failures) or "없음"
+    return HumanMessage(content="\n".join([
+        "[빈 칸 알림]",
+        *(f"- {slot['label']}: {slot['hint']}" for slot in slots),
+        f"최근 실패: {recent}",
+        f"남은 반복: {remaining}회",
+        "필요한 tool 을 호출하세요. 더 할 수 없으면 tool 호출 없이 끝내세요.",
+    ]))
 
 
-def _related_ids(state, min_score):
-    if state["intent"] != "check_draft":
-        return []
-    for message in reversed(state["messages"]):
-        if isinstance(message, ToolMessage) and message.name == "detect_duplicate":
-            payload = json.loads(message.content)
-            if payload["ok"]:
-                candidates = payload["result"]["candidates"]
-                return [hit["post_id"] for hit in candidates if hit["score"] >= min_score][:2]
-    return None  # Duplicate detection has not produced a result yet.
-
-
-def _pending_related_ids(state, candidate_ids):
-    if not candidate_ids:
-        return candidate_ids
-    handled_ids = {
-        step["args"]["post_id"] for step in state["steps"]
-        if step["tool"] == "get_post" and (step["ok"] or step["source"] == "rules")
-    }
-    return [post_id for post_id in candidate_ids if post_id not in handled_ids]
-
-
-def _budget_calls(calls, required, pending, attempted, remaining, detail_reserve):
-    first_attempts = {}
-    for index, call in enumerate(calls):
-        if call["name"] in pending and call["name"] not in attempted:
-            first_attempts.setdefault(call["name"], index)
-    # Reserve rule retries for every pending tool, including those the model first attempts now.
-    limit = max(0, remaining - len(pending) - detail_reserve)
-    needed = set(first_attempts.values())
-    prioritized = sorted(range(len(calls)), key=lambda i: (i not in needed, calls[i]["name"] not in required))
-    return [calls[i] for i in sorted(prioritized[:limit])]
-
-
-def _rule_calls(state, pending, detail_ids):
-    draft = state.get("draft") or {}
-    body = draft.get("body") or ""
-    draft_args = {"body": body if body.strip() else state["request"]}
-    if draft.get("title"):
-        draft_args["title"] = draft["title"]
-
-    if state["intent"] == "check_draft" and "detect_duplicate" in pending:
-        # Candidate IDs become available after this part of the rule pass.
-        return [("detect_duplicate", draft_args)], []
+def _valid_calls(response):
+    failures = []
+    for invalid in response.invalid_tool_calls:
+        name = invalid.get("name") or "이름 없음"
+        reason = invalid.get("error") or "tool 호출 인자를 해석할 수 없습니다"
+        failures.append(f"tool 선택 LLM 실패 ({name}): {reason}")
 
     calls = []
-    failures = []
-    for name in pending:
-        if name == "search_posts":
-            keyword = extract_keyword(state["request"])
-            if keyword is None:
-                failures.append("검색에 사용할 핵심어가 없습니다")
-                continue
-            args = {"keyword": keyword}
-        elif name == "rag_ask":
-            args = {"question": state["request"]}
-        elif name in ("get_post", "summarize_thread"):
-            args = {"post_id": state["post_id"]}
-        else:
-            args = draft_args
-        calls.append((name, args))
-    calls.extend(("get_post", {"post_id": post_id}) for post_id in detail_ids)
+    for call in response.tool_calls:
+        try:
+            json.dumps(call["args"], sort_keys=True, ensure_ascii=False, allow_nan=False)
+        except (TypeError, ValueError, RecursionError):
+            failures.append(f"tool 선택 LLM 실패 ({call['name']}): 인자를 JSON으로 저장할 수 없습니다")
+            continue
+        calls.append({**call, "id": call["id"] or uuid4().hex})
     return calls, failures
-
-
-def _out_of_int64(value):
-    # Track only ancestors so shared containers are allowed, while cycles are rejected.
-    ancestors = set()
-    pending = [(value, False)]
-    while pending:
-        item, leaving = pending.pop()
-        if leaving:
-            ancestors.remove(id(item))
-            continue
-        if isinstance(item, int) and not -(2**63) <= item <= 2**63 - 1:
-            return True
-        if isinstance(item, dict):
-            children = chain.from_iterable(item.items())
-        elif isinstance(item, (list, tuple, set, frozenset)):
-            children = item
-        else:
-            continue
-        if id(item) in ancestors:
-            return True
-        ancestors.add(id(item))
-        pending.append((item, True))
-        pending.extend((child, False) for child in children)
-    return False
-
-
-def _can_checkpoint(message):
-    try:
-        _checkpoint_serializer.dumps_typed(message)
-    except Exception:
-        return False
-    return True
-
-
-def _checkpoint_selection(message, calls, failures):
-    content = message.content
-    if len(calls) < len(message.tool_calls) and isinstance(content, list):
-        content = [
-            block for block in content
-            if not isinstance(block, dict) or block.get("type") != "function_call_signature"
-        ]
-    candidate = message.model_copy(update={"content": content, "tool_calls": calls, "invalid_tool_calls": []})
-    if _can_checkpoint(candidate):
-        return candidate
-
-    saved = AIMessage(content="", tool_calls=calls)
-    fields = ("id", "additional_kwargs", "response_metadata", "usage_metadata", "content")
-    dropped = list(candidate.model_extra or {})
-    dropped.extend(
-        field for field in type(candidate).model_fields
-        if field not in fields and field not in ("tool_calls", "invalid_tool_calls")
-        and getattr(candidate, field) != getattr(saved, field, None)
-    )
-    for field in fields:
-        value = getattr(candidate, field)
-        updated = saved.model_copy(update={field: value})
-        if _can_checkpoint(updated):
-            saved = updated
-            continue
-        dropped.append(field)
-        if field == "additional_kwargs":
-            kept_kwargs = {}
-            for key, item in value.items():
-                kwargs = {**kept_kwargs, key: item}
-                updated = saved.model_copy(update={field: kwargs})
-                if _can_checkpoint(updated):
-                    kept_kwargs = kwargs
-                    saved = updated
-    failures.append(f"tool 선택 LLM 실패: 저장할 수 없는 값이 있어 버린 필드: {', '.join(dropped)}")
-    return saved
 
 
 def _error(code, message):
@@ -227,7 +105,7 @@ async def _tool_response(by_name, call):
         return _error("internal_error", str(exc) or type(exc).__name__)
 
 
-def build_graph(tools, model, ctx: ToolContext, max_steps=6, *, checkpointer=None):
+def build_graph(tools, model, ctx: ToolContext, max_steps=8):
     by_name = {item.name: item for item in tools}
 
     def classify(state):
@@ -239,122 +117,75 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=6, *, checkpointer=Non
         return decision
 
     async def select_tool(state):
-        steps = state["steps"]
-        required = _required(state)
-        rule_attempts = _rule_attempts(state)
-        pending = [name for name in required if name not in state["tools_used"] and name not in rule_attempts]
-        failed_rules = rule_attempts.intersection(required).difference(state["tools_used"])
-        attempted = {step["tool"] for step in steps}
-        related_ids = _related_ids(state, ctx.min_score)
-        detail_ids = _pending_related_ids(state, related_ids)
-        continuing = bool(
-            state["intent"] == "check_draft" and steps
-            and steps[-1]["tool"] == "detect_duplicate" and steps[-1]["source"] == "rules"
-        )
-        failures = []
-        selection = AIMessage(content="")
-        kept = []
-        skipped_tools = []
-        if not continuing:
+        remaining = max_steps - state["iterations"]
+        slots = _open_slots(state, ctx.min_score)
+        messages, calls, failures = [], [], []
+        selection = "end"
+        remind = False
+        if remaining > 0:
             try:
                 if model is None:
                     raise llm.LLMError(state.get("model_error", NO_CHAT_MODEL))
-                draft_instructions = ""
-                if related_ids:
-                    draft_instructions = f"get_post로 조회가 필요한 관련 글 번호: {related_ids}\n"
+                goals = "\n".join(f"- {slot['label']} — {slot['hint']}" for slot in slots)
                 prompt = SystemMessage(content=(
                     "게시판 도우미입니다. 결과를 확인하며 필요한 tool을 고르고, 완료하면 tool 호출 없이 끝내세요.\n"
                     "본문 인자는 초안 본문을 사용하고, 초안 본문이 없으면 요청을 사용하세요.\n"
-                    f"요청 유형: {state['intent']}\n필수 tool: {', '.join(required)}\n"
+                    f"요청 유형: {state['intent']}\n채워야 할 출력 칸:\n{goals}\n"
                     f"대상 글 번호: {state.get('post_id')}\n"
-                    f"{draft_instructions}"
                     f"초안: {json.dumps(state.get('draft'), ensure_ascii=False)}"
                 ))
                 response = await model.bind_tools(tools).ainvoke([prompt, *state["messages"]])
-                for invalid in response.invalid_tool_calls:
-                    name = invalid.get("name") or "이름 없음"
-                    reason = invalid.get("error") or "tool 호출 인자를 해석할 수 없습니다"
-                    failures.append(f"tool 선택 LLM 실패 ({name}): {reason}")
-                for call in response.tool_calls:
-                    if call["name"] in failed_rules:
-                        skipped_tools.append(call["name"])
-                        continue
-                    args = call["args"]
-                    if _out_of_int64(args):
-                        failures.append(
-                            f"tool 선택 LLM 실패 ({call['name']}): "
-                            "인자가 64비트 정수 범위를 벗어나거나 순환 참조를 포함합니다"
-                        )
-                        continue
-                    try:
-                        # 실행 단계에서 호출을 비교할 때도 같은 JSON 형식으로 변환한다.
-                        json.dumps(args, sort_keys=True, ensure_ascii=False)
-                    except (TypeError, ValueError, RecursionError):
-                        failures.append(f"tool 선택 LLM 실패 ({call['name']}): 인자를 JSON으로 저장할 수 없습니다")
-                        continue
-                    # The minimal fallback message must also fit the checkpoint serializer.
-                    if not _can_checkpoint(AIMessage(content="", tool_calls=[call])):
-                        failures.append(f"tool 선택 LLM 실패 ({call['name']}): 인자를 체크포인트에 저장할 수 없습니다")
-                        continue
-                    kept.append(call)
-                selection = response
+                calls, failures = _valid_calls(response)
+                if calls or not failures:
+                    content = response.content
+                    if failures and isinstance(content, list):
+                        content = [
+                            block for block in content
+                            if not isinstance(block, dict) or block.get("type") != "function_call_signature"
+                        ]
+                    response = response.model_copy(update={
+                        "content": content, "tool_calls": calls, "invalid_tool_calls": [],
+                    })
+                    if response.id is not None and any(m.id == response.id for m in state["messages"]):
+                        response = response.model_copy(update={"id": uuid4().hex})
+                    messages.append(response)
+                if calls:
+                    selection = "tools"
+                elif failures:
+                    selection = "invalid"
             except Exception as exc:
                 failures.append(f"tool 선택 LLM 실패: {str(exc) or type(exc).__name__}")
 
-        remaining = max_steps - state["step_count"]
-        detail_reserve = int(detail_ids is None or bool(detail_ids))
-        selected = _budget_calls(kept, required, pending, attempted, remaining, detail_reserve)
-        calls = [{**call, "id": call["id"] or uuid4().hex} for call in selected]
-        try:
-            selection = _checkpoint_selection(selection, calls, failures)
-        except Exception as exc:
-            failures.append(f"tool 선택 LLM 실패: {str(exc) or type(exc).__name__}")
-            selection = AIMessage(content="", tool_calls=calls)
+            remind = selection == "end" and bool(slots) and not state["reminded"]
+            if remind:
+                messages.append(_slot_notice(slots, failures or state["recent_failures"], remaining))
 
-        source = "llm"
-        supplemented_tools = []
-        if not calls and (pending or state["intent"] == "check_draft"):
-            rule_calls, rule_failures = _rule_calls(state, pending, detail_ids or [])
-            failures.extend(rule_failures)
-            rule_calls = rule_calls[:remaining]
-            if rule_calls:
-                source = "rules"
-                supplemented_tools = [name for name, _ in rule_calls]
-                selection = AIMessage(content="", additional_kwargs={"source": source}, tool_calls=[
-                    {"name": name, "args": args, "id": f"rules-{uuid4().hex}"} for name, args in rule_calls
-                ])
+        _log(state, "select_tool", tools=[call["name"] for call in calls], selection=selection, reminder=remind)
+        return {
+            "messages": messages, "selection": selection, "reminder_pending": remind,
+            "reminded": state["reminded"] or remind, "recent_failures": failures,
+            "failures": [failure for failure in dict.fromkeys(failures) if failure not in state["failures"]],
+        }
 
-        if selection.id is not None and any(message.id == selection.id for message in state["messages"]):
-            selection = selection.model_copy(update={"id": uuid4().hex})
-
-        failures = [failure for i, failure in enumerate(failures)
-                    if failure not in state["failures"] and failure not in failures[:i]]
-        _log(state, "select_tool", source=source, tools=[call["name"] for call in selection.tool_calls],
-             supplemented_tools=supplemented_tools, skipped_tools=skipped_tools)
-        return {"messages": [selection], "failures": failures}
-
-    async def execute_calls(state, calls, *, source):
+    async def run_tools(state):
+        calls = state["messages"][-1].tool_calls
         seen = state["seen_calls"].copy()
         counts = state["call_counts"].copy()
-        messages = []
-        pending = set(_required(state)).difference(state["tools_used"], _rule_attempts(state))
+        unfillable = state["unfillable"].copy()
+        tools_used = state["tools_used"].copy()
+        steps = state["steps"].copy()
+        messages, failures = [], []
         target = state.get("post_id") if state["intent"] == "thread_summary" else None
-        detail_ids = _pending_related_ids(state, _related_ids(state, ctx.min_score)) if source == "llm" else []
-        reserve_detail = detail_ids is None or bool(detail_ids)
+        current = {**state, "steps": steps}
         for call in calls:
             name, args = call["name"], call["args"]
+            slot = slot_for_call(current, ctx.min_score, name, args)
             signature = (name, json.dumps(args, sort_keys=True, ensure_ascii=False))
-            rule_attempt = source == "rules" and name in pending
             requested = args.get("post_id")
-            if signature in seen and not rule_attempt:
+            if signature in seen:
                 response = _error("blocked", f"같은 호출 반복 차단: {name}")
             elif counts.get(name, 0) >= TOOL_LIMIT:
                 response = _error("blocked", f"tool 별 상한({TOOL_LIMIT}회) 차단: {name}")
-            elif source == "llm" and name in pending and counts.get(name, 0) == TOOL_LIMIT - 1:
-                response = _error("blocked", f"규칙 재시도 몫을 남기기 위해 호출 차단: {name}")
-            elif (name == "get_post" and reserve_detail and requested not in (detail_ids or [])
-                  and counts.get(name, 0) == TOOL_LIMIT - 1):
-                response = _error("blocked", "관련 글 상세 조회 몫을 남기기 위해 호출 차단: get_post")
             else:
                 seen.add(signature)
                 counts[name] = counts.get(name, 0) + 1
@@ -369,73 +200,65 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=6, *, checkpointer=Non
                         actual = result.get(key) if isinstance(result, dict) else None
                         if type(actual) is not int or actual != target:
                             response = _wrong_target(target, actual)
-            if rule_attempt or response["ok"]:
-                pending.discard(name)
+
+            ok = response["ok"]
+            summary = "성공" if ok else response["error"]["message"]
+            if ok:
+                if name not in tools_used:
+                    tools_used.append(name)
+            else:
+                if slot is not None and response["error"]["code"] in ("blocked", "not_found"):
+                    summary += f" (이 칸({slot['label']})은 더 시도할 수 없음)"
+                    response["error"]["message"] = summary
+                    unfillable[slot["key"]] = summary
+                    if state["intent"] == "check_draft" and slot["key"] == "duplicate":
+                        unfillable["detail"] = summary
+                failures.append(f"{name}: {summary}")
             messages.append(ToolMessage(
                 content=json.dumps(response, ensure_ascii=False), name=name, tool_call_id=call["id"],
-                status="success" if response["ok"] else "error",
+                status="success" if ok else "error",
             ))
+            steps.append({
+                "n": len(steps) + 1, "tool": name, "args": args,
+                "ok": ok, "summary": summary, "source": "llm", "result": response.get("result") if ok else None,
+            })
+
         _log(state, "run_tools", args=json.dumps([call["args"] for call in calls], ensure_ascii=False)[:200])
         return {
-            "messages": messages, "seen_calls": seen, "call_counts": counts,
-            "step_count": state["step_count"] + len(calls),
+            "messages": messages, "seen_calls": seen, "call_counts": counts, "unfillable": unfillable,
+            "iterations": state["iterations"] + 1, "steps": steps[len(state["steps"]):],
+            "tools_used": tools_used, "failures": failures, "recent_failures": [*state["recent_failures"], *failures],
         }
 
-    async def run_tools(state):
-        selection = state["messages"][-1]
-        return await execute_calls(state, selection.tool_calls, source=selection.additional_kwargs.get("source", "llm"))
-
-    def record_results(state, selection, messages, step_count):
-        source = selection.additional_kwargs.get("source", "llm")
-        steps, failures = [], []
-        tools_used = state["tools_used"].copy()
-        for call, message in zip(selection.tool_calls, messages, strict=True):
-            response = json.loads(message.content)
-            name, ok = call["name"], response["ok"]
-            summary = "성공" if ok else response["error"]["message"]
-            steps.append({
-                "n": len(state["steps"]) + len(steps) + 1, "tool": name, "args": call["args"],
-                "ok": ok, "summary": summary, "source": source,
-            })
-            if not ok:
-                failures.append(f"{name}: {summary}")
-            elif name not in tools_used:
-                tools_used.append(name)
-        if step_count >= max_steps and (
-            state["failures"] or failures or any(name not in tools_used for name in _required(state))
-        ):
-            failures.append(f"최대 반복({max_steps}회)에 도달해 멈췄습니다")
-        _log(state, "check_result", step_count=step_count)
-        return {"steps": steps, "failures": failures, "tools_used": tools_used}
-
     def check_result(state):
-        messages = state["messages"]
-        index = next(i for i in range(len(messages) - 1, -1, -1) if isinstance(messages[i], AIMessage))
-        return record_results(state, messages[index], messages[index + 1:], state["step_count"])
+        iterations = state["iterations"] + (state["selection"] == "invalid")
+        slots = _open_slots(state, ctx.min_score)
+        _log(state, "check_result", iterations=iterations)
+        messages = []
+        if slots and iterations < max_steps:
+            messages.append(_slot_notice(slots, state["recent_failures"], max_steps - iterations))
+        return {"iterations": iterations, "messages": messages}
 
-    async def compose(state):
-        update = {}
-        if composer.needs_search_fallback(state) and state["step_count"] < max_steps:
-            # rag_ask 가 실패한 질문은 search_posts 후보라도 답변에 싣는다.
-            keyword = extract_keyword(state["request"])
-            if keyword is None:
-                update["failures"] = ["검색에 사용할 핵심어가 없습니다"]
-            else:
-                call = {"name": "search_posts", "args": {"keyword": keyword}, "id": f"rules-{uuid4().hex}"}
-                selection = AIMessage(content="", additional_kwargs={"source": "rules"}, tool_calls=[call])
-                update = await execute_calls(state, selection.tool_calls, source="rules")
-                update.update(record_results(state, selection, update["messages"], update["step_count"]))
-                update["messages"] = [selection, *update["messages"]]
-        merged = {**state, **update}
-        merged["messages"] = [*state["messages"], *update.get("messages", [])]
-        merged["failures"] = [*state["failures"], *update.get("failures", [])]
+    def compose(state):
+        failures = []
+        if state["iterations"] >= max_steps and _open_slots(state, ctx.min_score):
+            failures.append(f"최대 반복({max_steps}회)에 도달해 멈췄습니다")
+        failures.extend(f"{slot['label']}: 확인하지 못함" for slot in empty_slots(state, ctx.min_score))
+        merged = {**state, "failures": [*state["failures"], *failures]}
         composed = composer.compose_answer(merged, model, ctx.min_score)
-        update["result"], update["answer"] = composed["result"], composed["answer"]
-        update["failures"] = [*update.get("failures", []), *composed["failures"]]
-        merged = {**merged, "failures": [*merged["failures"], *composed["failures"]]}
         _log(state, "compose")
-        _log_final(merged, "compose")
-        return update
+        _log_final({**merged, "failures": [*merged["failures"], *composed["failures"]]}, "compose", ctx.min_score)
+        return {**composed, "failures": [*failures, *composed["failures"]]}
+
+    def after_selection(state):
+        if state["reminder_pending"]:
+            return "다시 알림"
+        return {"tools": "tool 호출 있음", "invalid": "인자 오류만", "end": "끝"}[state["selection"]]
+
+    def after_check(state):
+        if state["iterations"] < max_steps and _open_slots(state, ctx.min_score):
+            return "빈 칸 있음"
+        return "완료 또는 상한"
 
     graph = StateGraph(AgentState)
     graph.add_node("classify", classify)
@@ -446,21 +269,20 @@ def build_graph(tools, model, ctx: ToolContext, max_steps=6, *, checkpointer=Non
     graph.add_edge(START, "classify")
     graph.add_edge("classify", "select_tool")
     graph.add_conditional_edges(
-        "select_tool", lambda state: "tool 호출 있음" if state["messages"][-1].tool_calls else "tool 호출 없음",
-        {"tool 호출 있음": "run_tools", "tool 호출 없음": "compose"},
+        "select_tool", after_selection,
+        {"tool 호출 있음": "run_tools", "인자 오류만": "check_result", "다시 알림": "select_tool", "끝": "compose"},
     )
     graph.add_edge("run_tools", "check_result")
     graph.add_conditional_edges(
-        "check_result", lambda state: "max_steps 도달" if state["step_count"] >= max_steps else "계속",
-        {"max_steps 도달": "compose", "계속": "select_tool"},
+        "check_result", after_check, {"빈 칸 있음": "select_tool", "완료 또는 상한": "compose"},
     )
     graph.add_edge("compose", END)
-    return graph.compile(checkpointer=checkpointer)
+    return graph.compile()
 
 
 async def run_graph(
     request: str, draft: Draft | None, mode: str | None, post_id: int | None,
-    ctx: ToolContext, model, max_steps=6, *, model_error=NO_CHAT_MODEL,
+    ctx: ToolContext, model, max_steps=8, *, model_error=NO_CHAT_MODEL,
 ) -> AgentState:
     @tool
     def rag_ask(question: str) -> str:
@@ -471,20 +293,21 @@ async def run_graph(
     state: AgentState = {
         "run_id": uuid4().hex, "request": request, "draft": draft, "mode": mode, "post_id": post_id,
         "messages": [HumanMessage(content=request)], "steps": [], "tools_used": [], "failures": [],
-        "call_counts": {}, "seen_calls": set(), "step_count": 0,
+        "call_counts": {}, "seen_calls": set(), "iterations": 0, "unfillable": {},
+        "reminded": False, "recent_failures": [],
         "result": {}, "answer": "", "model_error": model_error,
     }
-    config = {"configurable": {"thread_id": state["run_id"]}, "recursion_limit": 4 * max_steps + 10}
+    config = {"recursion_limit": 4 * max_steps + 10}
+    latest = state
     async with open_session(ctx, caller="agent") as session:
         tools = await load_mcp_tools(session)
-        graph = build_graph([*tools, rag_ask], model, ctx, max_steps, checkpointer=InMemorySaver())
+        graph = build_graph([*tools, rag_ask], model, ctx, max_steps)
         try:
-            return await graph.ainvoke(state, config)
+            async for latest in graph.astream(state, config, stream_mode="values"):
+                pass
         except GraphRecursionError:
-            checkpoint = await graph.aget_state(config)
-            latest = {**state, **checkpoint.values}
             reason = "그래프 반복 상한 초과"
             latest["failures"] = [*latest["failures"], reason]
             latest["answer"] = composer.append_footer(reason, latest["tools_used"], latest["failures"])
-            _log_final(latest, "run_graph")
-            return latest
+            _log_final(latest, "run_graph", ctx.min_score)
+    return latest

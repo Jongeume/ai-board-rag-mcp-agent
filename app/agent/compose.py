@@ -29,14 +29,6 @@ def _tool_results(messages):
     return results, posts
 
 
-def needs_search_fallback(state) -> bool:
-    """rag_qa 에서 rag_ask 도 search_posts 도 성공하지 못했는지 본다."""
-    if state["intent"] != "rag_qa":
-        return False
-    results, _ = _tool_results(state["messages"])
-    return "rag_ask" not in results and "search_posts" not in results
-
-
 def fallback_title(draft, request) -> str:
     """초안 제목, 없으면 본문(본문도 없으면 요청) 첫 줄 40자."""
     draft = draft or {}

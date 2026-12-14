@@ -32,6 +32,11 @@ class AgentState(TypedDict, total=False):
     failures: Annotated[list[str], add]
     call_counts: dict[str, int]
     seen_calls: set[tuple[str, str]]
-    step_count: int
+    iterations: int
+    unfillable: dict[str, str]
+    reminded: bool
+    selection: Literal["tools", "invalid", "end"]
+    reminder_pending: bool
+    recent_failures: list[str]
     result: dict
     answer: str
