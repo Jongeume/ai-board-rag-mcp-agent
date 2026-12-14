@@ -63,6 +63,27 @@ def test_hnsw_matches_exact_search_on_seed30(pg_url):
                 assert abs(hit["score"] - score) < 1e-5
 
 
+def test_chunk_level_ranking_margin_and_unrelated_query(pg_url):
+    fakes.seed_sample_posts(pg_url)
+    fakes.make_index(fakes.SAMPLE_POSTS, pg_url)
+    question = fakes.fake_embed(["문맥 교환 비용"], "query")[0]
+    unrelated = fakes.fake_embed(["오늘 점심 메뉴"], "query")[0]
+    score_sql = """
+        SELECT post_id, chunk_index, 1 - (embedding <=> %s) AS score
+        FROM chunks
+        ORDER BY score DESC
+    """
+
+    with closing(db.connect(pg_url)) as conn:
+        rows = conn.execute(score_sql, (Vector(question),)).fetchall()
+        unrelated_rows = conn.execute(score_sql, (Vector(unrelated),)).fetchall()
+
+    assert len(rows) == len(build_chunks(fakes.SAMPLE_POSTS))
+    assert rows[0]["post_id"] == 1
+    assert rows[0]["score"] - rows[1]["score"] >= 0.2
+    assert max(row["score"] for row in unrelated_rows) < 0.3
+
+
 def test_embed_model_mismatch_is_detected(pg_url, client, monkeypatch, capsys):
     fakes.seed_sample_posts(pg_url)
     fakes.make_index(fakes.SAMPLE_POSTS, pg_url)
